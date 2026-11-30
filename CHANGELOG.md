@@ -15,6 +15,22 @@ Sections, each only if it has lines, in this order: New, Improved, Fixed,
 Removed. Every line starts "- ", then optionally "[Frame] " or "[Desktop] ".
 -->
 
+## 0.9.0 · 2026-11-30
+### New
+- Your controllers show in your hands while the menu is open, lit by the menu and the video
+- Maximum volume in Video settings → Display: quiet videos can play up to 200 % louder
+- Audio timing, beside it, moves the sound earlier or later for Bluetooth headphones
+### Improved
+- Previous, Next and the slideshow follow the order a folder is sorted in the file browser
+- Motion distance starts at 75 cm, unless you already chose your own
+### Fixed
+- Flat 2:1 videos with no format in their name, like TV episodes, opened as 180° 3D
+- Names with numbers sorted out of order, with ep10 before ep2
+- A photo that couldn't be read stayed on Loading … for ever
+- [Frame] After the headset slept, a new video could show nothing or the last video's picture
+- Several Stash fixes: renaming pinned lists, syncing after a failure and images that won't load
+- Several menu fixes, such as the menu no longer answering after Save as preset
+
 ## 0.8.0 · 2026-11-27
 ### New
 - Let other apps control playback: apps made for DeoVR's remote control can drive the app
