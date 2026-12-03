@@ -15,6 +15,24 @@ Sections, each only if it has lines, in this order: New, Improved, Fixed,
 Removed. Every line starts "- ", then optionally "[Frame] " or "[Desktop] ".
 -->
 
+## 0.10.0 · 2026-12-03
+### New
+- In 3D videos the menu opens in front of what you're looking at (Settings → General → Menu)
+- Lock the app with a PIN in Settings → General → App lock
+- Viewpoint height and Viewpoint sideways move you up, down or sideways in 180° and 360° videos
+- [Frame] Show the headset's battery next to Quit, in Settings → Appearance
+- Loop a part of a video from the playback bar, with brackets on the timeline showing it
+- Shuffle play in the Library and in any folder
+### Improved
+- [Frame] The app starts faster and saves power while the menu is open
+- Videos resume sooner, from just before where you left off
+### Fixed
+- Distant things stretched when you looked up in 180° and 360° videos
+- Use learned eye tracking could drift from where you looked, so it now starts off
+- [Frame] Seeking while paused could leave blocky patches in some videos
+- The menu's Back and Forward buttons ignored your Skip setting
+- Several Stash and Library fixes, such as saved tags disappearing until the next sync
+
 ## 0.9.0 · 2026-11-30
 ### New
 - Your controllers show in your hands while the menu is open, lit by the menu and the video
