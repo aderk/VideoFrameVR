@@ -1618,6 +1618,7 @@ struct Strings {
   const char* tipLookAgain;
   const char* tipLookingNow;
   const char* tipLookWaits;
+  const char* tipShuffleVideos;
   const char* libraryNoPinsTitle;
   const char* libraryNoPinsText;
   const char* libraryNoPinsStash;  // ... with Stash on, before its first catalog
