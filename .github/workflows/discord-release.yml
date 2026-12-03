@@ -55,7 +55,8 @@ jobs:
                       combined = messages[-1] + prefix + line
                       # Count the links and astral Unicode characters too.
                       if len(combined.encode("utf-16-le")) // 2 > 2000:
-                          messages.append(heading + section + line)
+                          # Discord shows the next message as a continuation.
+                          messages.append((prefix + line).lstrip("\n"))
                       else:
                           messages[-1] = combined
                       prefix = ""
