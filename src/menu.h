@@ -473,7 +473,7 @@ class Menu {
   enum class Icon { None, Play, Pause, Stop, Previous, Next, SkipBack, SkipForward, VolumeUp,
                     Mute, Folder, FolderUp, Settings, Recenter, Trash, Power,
                     Globe, FormatDome, ProjFlat, Proj180, Proj360,
-                    Fisheye180, Fisheye190, Fisheye200, Cube, StereoMono, StereoSbs, StereoTb,
+                    Fisheye180, Fisheye190, Fisheye200, Cube, StereoMono, StereoSbs, StereoTb, StereoFrames,
                     Slideshow, JumpTop, JumpBottom, Grid, MenuLines, Focus, Audio, Subtitles, Chapters,
                     LoopPart, List, Star,
                     StarFilled, Search, Library, Video, Pin, MoveUp, MoveDown,

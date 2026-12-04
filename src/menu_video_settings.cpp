@@ -120,20 +120,23 @@ void Menu::layoutVideoSection(VideoSection section) {
                          view_.format.projection == p, command(MenuCommand::SetProjection, i)});
       }
       format.tiles(4, kit::kTileMax, tiles);
-      const Icon layouts[] = {Icon::StereoMono, Icon::StereoSbs, Icon::StereoTb};
+      const Icon layouts[] = {Icon::StereoMono, Icon::StereoSbs, Icon::StereoTb, Icon::StereoFrames};
+      static_assert(std::size(layouts) == static_cast<size_t>(StereoLayout::kCount));
       tiles.clear();
-      for (int i = 0; i < 3; ++i)
+      for (int i = 0; i < static_cast<int>(StereoLayout::kCount); ++i)
         tiles.push_back({layouts[i], t.stereoShort[i], {}, t.stereo[i],
                          static_cast<int>(view_.format.stereo) == i,
                          command(MenuCommand::SetStereo, i)});
-      format.tiles(3, kit::kTileMax, tiles);
+      format.tiles(4, kit::kTileMax, tiles);
+      // A frame-interleaved video's eyes are whole frames: never squeezed.
       const bool tb = view_.format.stereo == StereoLayout::TopBottom;
       format
           .toggle(tb ? t.halfTb : t.halfSbs, view_.halfPacked,
                   command(MenuCommand::SetPacking,
                           static_cast<int>(view_.halfPacked ? Packing::Full : Packing::Half)))
           .tip(t.halfPackedHint)
-          .disable(!flat || view_.format.stereo == StereoLayout::Mono);
+          .disable(!flat || view_.format.stereo == StereoLayout::Mono ||
+                   view_.format.stereo == StereoLayout::FrameInterleaved);
     }
 
     // Picture of the running video. Only 180°/360° video has a view to zoom

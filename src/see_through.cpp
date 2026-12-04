@@ -9,7 +9,10 @@ bool packedMask(const std::string& path, const VideoSettings& video) {
 }
 
 bool maskFormat(const VideoFormat& format) {
-  return format.stereo == StereoLayout::SideBySide && isFisheye(format.projection);
+  // A frame-interleaved video's frames show side by side (framePicture()).
+  return (format.stereo == StereoLayout::SideBySide ||
+          format.stereo == StereoLayout::FrameInterleaved) &&
+         isFisheye(format.projection);
 }
 
 namespace {
@@ -84,6 +87,9 @@ bool fillCheckWanted(const std::string& path, const VideoFormat& format,
 
 bool layerCheckWanted(const std::string& path, const VideoFormat& format,
                       const VideoSettings& video) {
+  // Not in a frame-interleaved video's keyframes, each one eye's: MaskProbe
+  // finds the layer in its frames joined while it plays.
   return maskShown(packedMask(path, video), format) && !video.maskLayersFound &&
-         video.maskLayersVersion < VideoCheck::kLayersVersion;
+         video.maskLayersVersion < VideoCheck::kLayersVersion &&
+         format.stereo != StereoLayout::FrameInterleaved;
 }

@@ -23,6 +23,7 @@ Strings germanStrings(const Strings& english) {
   s.stereo[0] = "Mono";
   s.stereo[1] = "3D nebeneinander";
   s.stereo[2] = "3D übereinander";
+  s.stereo[3] = "3D bildsequenziell";
   s.curved = "Gebogen";
   s.passthrough = "Passthrough für dieses Video";
   s.passthroughHint = "Den Raum durch das Video sehen. Für dieses Video gespeichert.";
@@ -65,6 +66,7 @@ Strings germanStrings(const Strings& english) {
   s.stereoShort[0] = "Mono";
   s.stereoShort[1] = "3D ⇆";
   s.stereoShort[2] = "3D ⇅";
+  s.stereoShort[3] = "3D ⇉";
   s.tipDelete = "Video löschen";
   s.tipPrevious = "Voriges Video";
   s.tipNext = "Nächstes Video";

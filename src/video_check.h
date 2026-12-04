@@ -12,7 +12,7 @@
 #include <thread>
 
 // Looks at a few keyframes of a video, once, on a worker thread with its own
-// demuxer, for one of three things. Never on the render loop. Main thread only.
+// demuxer, for one of four things. Never on the render loop. Main thread only.
 //
 // A green screen, so that passthrough can switch itself on (autoPassthrough(),
 // see_through.h): keyframes spread through the video (20, 40, 60 and 80 %:
@@ -51,9 +51,25 @@
 // or a vignette, fails the second test. Three samples alike make two views,
 // three that aren't make it flat, so most videos cost three keyframes.
 // Neither (keyframes that couldn't be read) is no answer.
+//
+// Frames that take turns, one eye's and the other's (frame-interleaved 3D
+// without a tag), in a video of 47 fps or more that shows one view: four
+// frames in a row from the keyframes at 20, 35, 50, 65 and 80 %, their
+// luma shrunk to 256 across. A frame-interleaved video's frames two apart
+// (one eye's, a moment on) are much more alike than those one apart (the
+// two eyes' of a moment), which differ by where things are across: moved
+// sideways block by block they match. A video of one view changes as much
+// or more over two frames as over one, and a light flashing every other
+// frame isn't matched by moving. Three samples so make it
+// frame-interleaved; two that move otherwise, or fewer than three found so,
+// make it not. It errs towards not: samples too still to tell count for
+// neither.
+//
+// The checks read a frame-interleaved video's frames one at a time: each
+// is one eye's, as a flat video's frame is.
 class VideoCheck {
  public:
-  enum class Kind { GreenScreen, MaskLayers, EyesAlike };
+  enum class Kind { GreenScreen, MaskLayers, EyesAlike, FramesAlternate };
   // Stored with each result: a newer check runs again on videos the older
   // one looked at.
   static constexpr int kGreenVersion = 1;
@@ -69,7 +85,8 @@ class VideoCheck {
   void start(const std::string& path, const VideoFormat& format, Kind kind);
   // A finished check, once: its video, what it looked for and whether it
   // found it (two views, for EyesAlike, in the eyes of the format given to
-  // start()); for a green screen check, also the fill check's answer, and
+  // start(); frames that take turns, for FramesAlternate); for a green
+  // screen check, also the fill check's answer, and
   // the fill's colour as the key compares it (display RGB of the frame).
   // Unanswered: the video couldn't be read, or not in time (it runs again
   // next time).

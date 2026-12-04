@@ -23,6 +23,7 @@ Strings frenchStrings(const Strings& english) {
   s.stereo[0] = "Mono";
   s.stereo[1] = "3D côte à côte";
   s.stereo[2] = "3D haut-bas";
+  s.stereo[3] = "3D image par image";
   s.curved = "Incurvé";
   s.passthrough = "Passthrough pour cette vidéo";
   s.passthroughHint = "Voir la pièce à travers la vidéo. Enregistré pour cette vidéo.";
@@ -65,6 +66,7 @@ Strings frenchStrings(const Strings& english) {
   s.stereoShort[0] = "Mono";
   s.stereoShort[1] = "3D ⇆";
   s.stereoShort[2] = "3D ⇅";
+  s.stereoShort[3] = "3D ⇉";
   s.tipDelete = "Supprimer la vidéo";
   s.tipPrevious = "Vidéo précédente";
   s.tipNext = "Vidéo suivante";

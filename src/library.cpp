@@ -143,6 +143,8 @@ std::string settingsJson(const VideoSettings& s) {
   if (s.secondLayerHidden) j["second_layer_hidden"] = true;
   if (s.formatCheckVersion > 0)
     j["format_check"] = {{"version", s.formatCheckVersion}, {"alike", s.eyesAlike}};
+  if (s.framesCheckVersion > 0)
+    j["frames_check"] = {{"version", s.framesCheckVersion}, {"alternate", s.framesAlternate}};
   if (s.opacity != 100) j["opacity"] = s.opacity;
   if (s.legacyTvGamma.has_value()) j["tv_gamma"] = *s.legacyTvGamma;
   if (s.volume >= 0) j["volume"] = s.volume;
@@ -226,6 +228,10 @@ bool parseSettings(const std::string& text, VideoSettings& s) {
   if (const auto check = j.find("format_check"); check != j.end() && check->is_object()) {
     s.formatCheckVersion = number(*check, "version", 0);
     s.eyesAlike = flag(*check, "alike");
+  }
+  if (const auto check = j.find("frames_check"); check != j.end() && check->is_object()) {
+    s.framesCheckVersion = number(*check, "version", 0);
+    s.framesAlternate = flag(*check, "alternate");
   }
   if (const auto hidden = j.find("second_layer_hidden"); hidden != j.end() && hidden->is_boolean())
     s.secondLayerHidden = hidden->get<bool>();
