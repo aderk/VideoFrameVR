@@ -42,8 +42,20 @@ class VideoPlayer {
   // Frame: mpv hands out decoded frames for the eyes to sample instead of
   // drawing them, where they allow it (docs/vulkan-renderer.md 11).
   void setDirectVideo(DirectVideo* direct);
-  // Opens a file, from `start` seconds on (mpv's start option: no visible seek).
+  // Opens a file, from `start` seconds on (mpv's start option: no visible
+  // seek), its frame pairs as setFramePairs() last asked.
   void load(const std::string& path, double start = 0);
+  // How a frame-interleaved video's frames are shown: joined in pairs,
+  // both eyes side by side, as they are, or as its tag says. Asked each
+  // frame: mpv's decoder starts over for a change, so it goes to mpv once it
+  // has held for half a second (not at each step through the layouts),
+  // and only where mpv doesn't already do it. Nothing with an mpv without
+  // the option: frames are shown as they are.
+  void setFramePairs(FramePairsOption option);
+  // Whether the picture is a frame-interleaved video's frames joined
+  // (framePicture()): mpv joins them and the frame shown is a joined one,
+  // not one of the single frames shown while its decoder starts over.
+  bool framesJoined() const;
   // True once for each load() that delivered its first video frame:
   // a play, in the library's sense.
   bool takeOpened();
@@ -273,6 +285,7 @@ class VideoPlayer {
   void updateChapters();
   void updateDiscChapter();
   void setViews(const char* mode);
+  void setFramePairsState(const char* state);
 
   mpv_handle* mpv_ = nullptr;
   mpv_render_context* render_ = nullptr;
@@ -298,6 +311,15 @@ class VideoPlayer {
   PlaybackState playback_;
   std::string path_;  // of the loaded file, for redacting it from log output
   bool baseViewRight_ = false;  // asked of mpv for this file (bdmv::mpvOptions())
+  // Frame pairs (setFramePairs()): whether this mpv joins them, what was
+  // asked, what mpv was told for this file and what it would be told next,
+  // since when (nowSeconds()); whether mpv joined this file's frames.
+  bool framePairsSupported_ = false;
+  FramePairsOption framePairsAsked_ = FramePairsOption::Auto;
+  FramePairsOption framePairsSent_ = FramePairsOption::Auto;
+  FramePairsOption framePairsNext_ = FramePairsOption::Auto;
+  double framePairsSince_ = 0;
+  bool framesJoinedSeen_ = false;
   // Subtitles to add once the file is loaded: a remote file's beside it, or a Stash
   // scene's captions (in memory, titled by their file's name).
   struct Sidecar {

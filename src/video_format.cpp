@@ -59,6 +59,16 @@ bool containsAngle(const std::string& s, const char* angle) {
   return false;
 }
 
+// A frame-interleaved video's tag, in a lower case name: "framesequential",
+// "frame_sequential", "frame-interleaved", ... ("frame packing" is HDMI's
+// top-bottom, not this).
+bool frameInterleavedTag(const std::string& name) {
+  for (const char* kind : {"sequential", "interleaved"})
+    for (const char* gap : {"", "_", "-", " ", "."})
+      if (name.find(std::string("frame") + gap + kind) != std::string::npos) return true;
+  return false;
+}
+
 // The name a format is read from: a link's file name (none without one),
 // kept in `linked`, else what follows the path's last /, read in place.
 std::string_view nameOf(const std::string& path, std::string& linked) {
@@ -87,6 +97,7 @@ const char* stereoName(StereoLayout s) {
     case StereoLayout::Mono: return "mono";
     case StereoLayout::SideBySide: return "3D side-by-side";
     case StereoLayout::TopBottom: return "3D top-bottom";
+    case StereoLayout::FrameInterleaved: return "3D frame-interleaved";
     default: return "?";
   }
 }
@@ -112,11 +123,21 @@ StereoLayout nextStereo(StereoLayout s) {
                                    static_cast<int>(StereoLayout::kCount));
 }
 
-VideoFormat guessVideoFormat(const std::string& path, int width, int height, TwoViews views) {
-  return guessFormat(path, width, height, views).format;
+VideoFormat framePicture(const VideoFormat& format, bool joined) {
+  if (format.stereo != StereoLayout::FrameInterleaved) return format;
+  VideoFormat picture = format;
+  picture.stereo = joined ? StereoLayout::SideBySide : StereoLayout::Mono;
+  picture.packing = joined ? Packing::Full : Packing::Auto;
+  return picture;
 }
 
-FormatGuess guessFormat(const std::string& path, int width, int height, TwoViews views) {
+VideoFormat guessVideoFormat(const std::string& path, int width, int height, TwoViews views,
+                             FramePairs pairs) {
+  return guessFormat(path, width, height, views, pairs).format;
+}
+
+FormatGuess guessFormat(const std::string& path, int width, int height, TwoViews views,
+                        FramePairs pairs) {
   // Its name and size tell nothing then.
   if (views != TwoViews::No) {
     VideoFormat f;
@@ -161,10 +182,12 @@ FormatGuess guessFormat(const std::string& path, int width, int height, TwoViews
     projectionTagged = false;
   }
 
-  // Short tags only where they are not the start of a word ("_out"), nor
-  // its end ("r3dvr").
+  // The stream's own tag first. Short tags only where they are not the
+  // start of a word ("_out"), nor its end ("r3dvr").
   bool stereoTagged = true;
-  if (containsAny(name, {"overunder", "over_under", "topbottom", "top_bottom"}) ||
+  if (pairs == FramePairs::Tagged || pairs == FramePairs::Joined || frameInterleavedTag(name)) {
+    f.stereo = StereoLayout::FrameInterleaved;
+  } else if (containsAny(name, {"overunder", "over_under", "topbottom", "top_bottom"}) ||
       containsBounded(name, {"_tb", "-tb", "_ou"}, After) || containsBounded(name, {"3dv"}, Before)) {
     f.stereo = StereoLayout::TopBottom;
   } else if (containsAny(name, {"sbs", "_lr", "-lr", "side_by_side", "sidebyside"}) ||
@@ -187,11 +210,18 @@ FormatGuess guessFormat(const std::string& path, int width, int height, TwoViews
   // square eyes (a little taller in SLR's 4320p files), as 180° video has;
   // SLR names its 180° files just "_LR". Top-bottom 1:1 has 2:1 eyes, as
   // 360° video has. And 180° video in a 2:1 frame is side by side (alone
-  // it would be squeezed to half its width).
+  // it would be squeezed to half its width). A frame-interleaved video's
+  // frame is one eye's: the same eyes, as large.
   if (!projectionTagged && width >= 1920) {
     if (f.stereo == StereoLayout::SideBySide && aspect >= 1.85 && aspect < 2.05)
       f.projection = Projection::Equirect180;
     else if (f.stereo == StereoLayout::TopBottom && square)
+      f.projection = Projection::Equirect360;
+  }
+  if (!projectionTagged && f.stereo == StereoLayout::FrameInterleaved) {
+    if (width >= 960 && aspect >= 0.925 && aspect < 1.025)
+      f.projection = Projection::Equirect180;
+    else if (width >= 1920 && twoToOne)
       f.projection = Projection::Equirect360;
   }
   if (f.projection == Projection::Equirect180 && !stereoTagged && twoToOne)
@@ -215,6 +245,11 @@ FormatGuess guessFormat(const std::string& path, int width, int height, TwoViews
     }
   }
   return {f};
+}
+
+bool hasFrameInterleavedTag(const std::string& path) {
+  std::string linked;
+  return frameInterleavedTag(lowerCase(std::string(nameOf(path, linked))));
 }
 
 bool isVrFrame(int width, int height) {
@@ -241,11 +276,12 @@ bool hasVrNameTag(const std::string& path) {
         if (name.compare(start, i - start, tag) == 0) return true;
     start = i + 1;
   }
-  return false;
+  return frameInterleavedTag(name);
 }
 
 bool isHalfPacked(const VideoFormat& format) {
-  return format.projection == Projection::Flat && format.stereo != StereoLayout::Mono &&
+  return format.projection == Projection::Flat &&
+         (format.stereo == StereoLayout::SideBySide || format.stereo == StereoLayout::TopBottom) &&
          format.packing == Packing::Half;
 }
 

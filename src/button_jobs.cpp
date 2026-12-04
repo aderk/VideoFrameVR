@@ -137,7 +137,7 @@ JobAction ButtonJobs::press(Job job, int hand, const Context& context) {
         say(said.noRoom);
       else if (!running.video.passthrough)
         say(said.needsPassthrough);
-      else if (packedMask(running.currentFile, running.video) && maskFormat(running.format))
+      else if (packedMask(running.currentFile, running.video) && maskFormat(running.picture()))
         say(said.ownMask);
       else {
         c = {MenuCommand::ToggleGreenScreen};

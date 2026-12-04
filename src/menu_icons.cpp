@@ -313,6 +313,18 @@ void Menu::drawIcon(cairo_t* cr, Icon icon, double cx, double cy, double s, doub
       cairo_stroke(cr);
       cairo_restore(cr);
       break;
+    case Icon::StereoFrames:
+      // Two frames, one after the other: the second in front of the first.
+      beginIcon24(cr, x, y, s);
+      cairo_move_to(cr, 8.5, 14);
+      cairo_line_to(cr, 3.5, 14);
+      cairo_line_to(cr, 3.5, 4);
+      cairo_line_to(cr, 15.5, 4);
+      cairo_line_to(cr, 15.5, 9);
+      cairo_rectangle(cr, 8.5, 9, 12, 10);
+      cairo_stroke(cr);
+      cairo_restore(cr);
+      break;
     case Icon::JumpTop:
     case Icon::JumpBottom: {
       // An arrow to a bar: to the top (or bottom) of the list.
@@ -963,6 +975,7 @@ bool Menu::onePaint(Icon icon) {
     case Icon::StereoMono:
     case Icon::StereoSbs:
     case Icon::StereoTb:
+    case Icon::StereoFrames:
     case Icon::Slideshow:
     case Icon::JumpTop:
     case Icon::JumpBottom:

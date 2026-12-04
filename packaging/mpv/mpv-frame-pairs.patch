@@ -1,0 +1,992 @@
+# Frame-sequential 3D (frame packing arrangement type 5 in H.264 and HEVC,
+# Matroska StereoMode 13 and 14) in both eyes: each pair of frames joined side
+# by side, see video/decode/vd_pairs.h. Option vd-lavc-frame-pairs (auto: when
+# the stream says so; yes; no), property video-frame-pairs. Streams carry the
+# timestamp of their first frame to the decoder (mp_codec_params.start_pts).
+# Apply to the pinned 0.42.0 source after mpv-mvc.patch and
+# mpv-subtitle-export.patch, before the Frame's patches.
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -975,6 +975,11 @@ void demux_set_ts_offset(struct demuxer *demuxer, double offset)
+ {
+     struct demux_internal *in = demuxer->in;
+     mp_mutex_lock(&in->lock);
++    // Streams' start as their packets carry it (no decoder was opened yet).
++    for (int n = 0; n < in->num_streams; n++) {
++        struct mp_codec_params *c = in->streams[n]->codec;
++        c->start_pts = MP_ADD_PTS(c->start_pts, offset - in->ts_offset);
++    }
+     in->ts_offset = offset;
+     mp_mutex_unlock(&in->lock);
+ }
+@@ -1012,6 +1017,7 @@ struct sh_stream *demux_alloc_sh_stream(enum stream_type type)
+         .tags = talloc_zero(sh, struct mp_tags),
+     };
+     sh->codec->type = type;
++    sh->codec->start_pts = MP_NOPTS_VALUE;
+     return sh;
+ }
+ 
+@@ -1039,6 +1045,7 @@ static void demux_add_sh_stream_locked(struct demux_internal *in,
+ 
+     if (!sh->codec->codec)
+         sh->codec->codec = "";
++    sh->codec->start_pts = MP_ADD_PTS(sh->codec->start_pts, in->ts_offset);
+ 
+     MP_TARRAY_APPEND(in, in->streams, in->num_streams, sh);
+     mp_assert(in->streams[sh->index] == sh);
+--- a/demux/demux_lavf.c
++++ b/demux/demux_lavf.c
+@@ -861,6 +861,8 @@ static void handle_new_stream(demuxer_t *demuxer, int i)
+         sh->codec->format_name = talloc_strdup(sh->codec, av_get_pix_fmt_name(codec->format));
+         if (st->avg_frame_rate.num)
+             sh->codec->fps = av_q2d(st->avg_frame_rate);
++        if (st->start_time != AV_NOPTS_VALUE)
++            sh->codec->start_pts = st->start_time * av_q2d(st->time_base);
+         if (is_image(st, sh->attached_picture, priv->avif)) {
+             MP_VERBOSE(demuxer, "Assuming this is an image format.\n");
+             sh->image = true;
+--- a/demux/stheader.h
++++ b/demux/stheader.h
+@@ -163,6 +163,8 @@ struct mp_codec_params {
+     // STREAM_VIDEO
+     bool avi_dts;         // use DTS timing; first frame and DTS is 0
+     bool mvc;             // H.264 MVC: each packet holds both views
++    double start_pts;     // the first frame's timestamp, as the stream's
++                          // packets carry it (MP_NOPTS_VALUE if not known)
+     double fps;           // frames per second (set only if constant fps)
+     bool reliable_fps;    // the fps field is definitely not broken
+     int par_w, par_h;     // pixel aspect ratio (0 if unknown/square)
+--- a/filters/f_decoder_wrapper.h
++++ b/filters/f_decoder_wrapper.h
+@@ -84,6 +84,10 @@ enum dec_ctrl {
+     // two-view MVC: "stereo" (both views), "2d" (base view only); false if
+     // the video isn't MVC
+     VDCTRL_GET_MVC,
++    // frame-sequential 3D (vd_pairs.h): "stereo" (pairs of frames joined),
++    // "frames" (asked for, but not joined), "tagged" (the stream says it is,
++    // joining is off), "no"
++    VDCTRL_GET_FRAME_PAIRS,
+ };
+ 
+ int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d,
+--- a/meson.build
++++ b/meson.build
+@@ -223,6 +223,7 @@ sources = files(
+     'video/csputils.c',
+     'video/decode/vd_lavc.c',
+     'video/decode/vd_mvc.c',
++    'video/decode/vd_pairs.c',
+     'video/decode/mvc/mvc_rewrite.c',
+     'video/decode/mvc/mvc_syntax.c',
+     'video/filter/refqueue.c',
+--- a/player/command.c
++++ b/player/command.c
+@@ -2466,6 +2466,23 @@ static int mp_property_video_mvc(void *ctx, struct m_property *prop,
+     return m_property_strdup_ro(action, arg, mode);
+ }
+ 
++// Frame-sequential 3D: "stereo" while pairs of frames are joined (each frame
++// holds both eyes side by side), "frames" when they were asked for but can't
++// be, "tagged" when the stream says it is frame-sequential but joining is off
++// (vd-lavc-frame-pairs=no), else "no".
++static int mp_property_video_frame_pairs(void *ctx, struct m_property *prop,
++                                         int action, void *arg)
++{
++    MPContext *mpctx = ctx;
++    struct track *track = mpctx->current_track[0][STREAM_VIDEO];
++    struct mp_decoder_wrapper *dec = track ? track->dec : NULL;
++    const char *mode = NULL;
++
++    if (!dec || mp_decoder_wrapper_control(dec, VDCTRL_GET_FRAME_PAIRS, &mode) != CONTROL_TRUE)
++        return M_PROPERTY_UNAVAILABLE;
++    return m_property_strdup_ro(action, arg, mode);
++}
++
+ static int mp_property_hwdec_interop(void *ctx, struct m_property *prop,
+                                      int action, void *arg)
+ {
+@@ -4824,6 +4841,7 @@ static const struct m_property mp_properties_base[] = {
+     {"vid", mp_property_switch_track, .priv = (void *)(const int[]){0, STREAM_VIDEO}},
+     {"hwdec-current", mp_property_hwdec_current},
+     {"video-mvc", mp_property_video_mvc},
++    {"video-frame-pairs", mp_property_video_frame_pairs},
+     {"hwdec-interop", mp_property_hwdec_interop},
+ 
+     {"estimated-frame-count", mp_property_frame_count},
+@@ -4964,7 +4982,7 @@ static const char *const *const mp_event_property_change[] = {
+       "video-format", "video-codec", "video-bitrate", "dwidth", "dheight",
+       "width", "height", "container-fps", "aspect", "aspect-name", "vo-configured", "current-vo",
+       "video-dec-params", "osd-dimensions", "hwdec", "hwdec-current", "hwdec-interop",
+-      "video-mvc", "window-id", "track-list", "current-tracks"),
++      "video-mvc", "video-frame-pairs", "window-id", "track-list", "current-tracks"),
+     E(MPV_EVENT_AUDIO_RECONFIG, "audio-format", "audio-codec", "audio-bitrate",
+       "samplerate", "channels", "audio", "volume", "volume-gain", "mute",
+       "current-ao", "audio-codec-name", "audio-params", "track-list", "current-tracks",
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -54,6 +54,7 @@
+ #include "video/sws_utils.h"
+ #include "video/out/vo.h"
+ #include "vd_mvc.h"
++#include "vd_pairs.h"
+ 
+ #include "options/m_option.h"
+ 
+@@ -95,6 +96,7 @@ struct vd_lavc_params {
+     int dr;
+     int mvc;
+     int mvc_base_view;
++    int frame_pairs;
+ };
+ 
+ static const struct m_opt_choice_alternatives discard_names[] = {
+@@ -129,6 +131,8 @@ const struct m_sub_options vd_lavc_conf = {
+         {"vd-lavc-mvc", OPT_CHOICE(mvc, {"auto", 0}, {"no", 1})},
+         {"vd-lavc-mvc-base-view", OPT_CHOICE(mvc_base_view,
+             {"left", 0}, {"right", 1})},
++        {"vd-lavc-frame-pairs", OPT_CHOICE(frame_pairs,
++            {"auto", 0}, {"yes", 1}, {"no", 2})},
+         {0}
+     },
+     .change_flags = UPDATE_VD,
+@@ -237,6 +241,13 @@ typedef struct lavc_ctx {
+     bool mvc_probed;    // the first packet was checked for MVC
+     struct vd_mvc_sps_ids mvc_sps_ids;
+ 
++    // Frame-sequential 3D (vd_pairs.h): set while pairs of frames are joined
++    // (asked for, or by default where the stream says it is frame-sequential).
++    struct vd_pairs *pairs;
++    int pairs_tagged;   // the stream says so: 1 left eye first, 2 right
++    bool pairs_refused; // pairs asked for, but these frames can't be joined
++    bool pairs_probed;  // the first packet was checked for frame packing SEI
++
+     bool hw_probing;
+     struct demux_packet **sent_packets;
+     int num_sent_packets;
+@@ -568,10 +579,10 @@ static void select_and_set_hwdec(struct mp_filter *vd)
+ 
+                 bool named = bstr_equals0(opt, hwdec->method_name) ||
+                              bstr_equals0(opt, hwdec->name);
+-                // MVC's views are joined in memory (vd_mvc.h): decode to
+-                // software frames, through the copy-back variant of the
+-                // hwdec asked for.
+-                if (ctx->mvc) {
++                // MVC's views and frame-sequential pairs are joined in
++                // memory (vd_mvc.h, vd_pairs.h): decode to software frames,
++                // through the copy-back variant of the hwdec asked for.
++                if (ctx->mvc || ctx->pairs) {
+                     if (!hwdec->copying)
+                         continue;
+                     named = named || is_copy_variant(opt, hwdec);
+@@ -847,8 +858,9 @@ static void init_avctx(struct mp_filter *vd)
+ 
+     mp_set_avcodec_threads(vd->log, avctx, threads);
+ 
+-    // MVC reads the decoded views back to join them: not from video memory.
+-    if (!ctx->use_hwdec && ctx->vo && lavc_param->dr && !ctx->mvc) {
++    // MVC and frame pairs read the decoded frames back to join them: not
++    // from video memory.
++    if (!ctx->use_hwdec && ctx->vo && lavc_param->dr && !ctx->mvc && !ctx->pairs) {
+         avctx->opaque = vd;
+         avctx->get_buffer2 = get_buffer2_direct;
+     }
+@@ -956,6 +968,8 @@ static void flush_all(struct mp_filter *vd)
+ 
+     if (ctx->mvc)
+         vd_mvc_reset(ctx->mvc);
++    if (ctx->pairs)
++        vd_pairs_reset(ctx->pairs);
+     // Seeks into a 3D Blu-ray go by its dependent view, whose base view
+     // may start between keyframes.
+     ctx->mvc_2d_wait = ctx->mvc_2d;
+@@ -1232,8 +1246,10 @@ static void prepare_decoding(struct mp_filter *vd)
+     if (!avctx)
+         return;
+ 
+-    // Every rewritten MVC picture may be a reference: never drop any.
+-    int drop = ctx->mvc ? 0 : ctx->framedrop_flags;
++    // Every rewritten MVC picture may be a reference, and every frame of a
++    // frame-sequential pair is needed: never drop any.
++    bool keep = ctx->mvc || ctx->pairs;
++    int drop = keep ? 0 : ctx->framedrop_flags;
+     if (drop == 1) {
+         avctx->skip_frame = opts->framedrop;    // normal framedrop
+     } else if (drop == 2) {
+@@ -1242,7 +1258,7 @@ static void prepare_decoding(struct mp_filter *vd)
+         if (ctx->intra_only)
+             avctx->skip_frame = AVDISCARD_ALL;
+     } else {
+-        avctx->skip_frame = ctx->mvc ? AVDISCARD_DEFAULT : ctx->skip_frame;
++        avctx->skip_frame = keep ? AVDISCARD_DEFAULT : ctx->skip_frame;
+     }
+ 
+     if (ctx->hwdec_request_reinit)
+@@ -1271,6 +1287,7 @@ static void mvc_start(struct mp_filter *vd, bool to_2d)
+     vd_ffmpeg_ctx *ctx = vd->priv;
+ 
+     TA_FREEP(&ctx->mvc);
++    TA_FREEP(&ctx->pairs);  // MVC is no frame-sequential 3D
+     if (!to_2d && ctx->opts->mvc == 0) {
+         ctx->mvc = vd_mvc_create(ctx, vd->log, ctx->codec,
+                                  ctx->opts->mvc_base_view == 1);
+@@ -1280,6 +1297,36 @@ static void mvc_start(struct mp_filter *vd, bool to_2d)
+                ctx->mvc ? "both views" : "the base view (2D)");
+ }
+ 
++// Joins pairs of frame-sequential 3D's frames from here on, if asked to (by
++// default if the stream says it is) and they can be. Decide before reinit():
++// the hwdec depends on it.
++static void pairs_start(struct mp_filter *vd)
++{
++    vd_ffmpeg_ctx *ctx = vd->priv;
++    struct mp_codec_params *c = ctx->codec;
++    int opt = ctx->opts->frame_pairs;
++
++    TA_FREEP(&ctx->pairs);
++    ctx->pairs_refused = false;
++    if (ctx->mvc || ctx->mvc_2d || opt == 2 || (opt == 0 && !ctx->pairs_tagged))
++        return;
++    const char *why = NULL;
++    if (c->rotate) {
++        why = "rotated";
++    } else if (!mp_rect_equals(&c->crop, &(struct mp_rect){0})) {
++        why = "cropped by its container";
++    } else if (c->disp_w > VD_PAIRS_MAX_SIZE || c->disp_h > VD_PAIRS_MAX_SIZE) {
++        why = "too large";
++    }
++    if (why) {
++        MP_WARN(vd, "Frame-sequential 3D: not joining the frames of a video "
++                "that is %s.\n", why);
++        ctx->pairs_refused = true;
++        return;
++    }
++    ctx->pairs = vd_pairs_create(ctx, vd->log, c, ctx->pairs_tagged == 2);
++}
++
+ // reinit() from send_packet(), which may be sending a packet of
+ // requeue_packets: those stay.
+ static void mvc_reinit(struct mp_filter *vd)
+@@ -1337,6 +1384,22 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
+         }
+     }
+ 
++    // Frame-sequential 3D said so in its frames only: the first packet shows it.
++    if (pkt && !ctx->pairs_probed) {
++        ctx->pairs_probed = true;
++        int tagged = ctx->pairs_tagged || ctx->mvc || ctx->mvc_2d ? 0 :
++                     vd_pairs_in_packet(ctx->codec, pkt);
++        if (tagged) {
++            ctx->pairs_tagged = tagged;
++            pairs_start(vd);
++            if (ctx->pairs) {
++                mvc_reinit(vd);
++                if (!ctx->avctx)
++                    return AVERROR_EOF;
++            }
++        }
++    }
++
+     AVCodecContext *avctx = ctx->avctx;
+ 
+     prepare_decoding(vd);
+@@ -1371,6 +1434,8 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
+                 return 0;
+             ctx->mvc_2d_wait = false;
+         }
++        if (ctx->pairs && pkt)
++            vd_pairs_packet(ctx->pairs, pkt);
+         mp_set_av_packet(ctx->avpkt, pkt, &ctx->codec_timebase);
+         // 2D MVC: the base view alone (not every decoder ignores the other).
+         AVPacket *base = pkt && ctx->mvc_2d ?
+@@ -1470,8 +1535,11 @@ static int decode_frame(struct mp_filter *vd)
+ 
+     av_frame_unref(ctx->pic);
+ 
+-    if (ctx->mvc) {
+-        // Join the views in memory: copy hardware frames back now.
++    struct vd_pairs *pairs = ctx->pairs && vd_pairs_joining(ctx->pairs) ?
++                             ctx->pairs : NULL;
++    bool joined = false;
++    if (ctx->mvc || pairs) {
++        // Join the views or frames in memory: copy hardware frames back now.
+         if (ctx->use_hwdec && ctx->hwdec.copying && mpi->hwctx) {
+             struct mp_image *sw = mp_image_hw_download(mpi, ctx->hwdec_swpool);
+             talloc_free(mpi);
+@@ -1483,8 +1551,13 @@ static int decode_frame(struct mp_filter *vd)
+             }
+             mpi = sw;
+         }
+-        // NULL until the access unit's other view is here.
+-        mpi = vd_mvc_frame(ctx->mvc, mpi, mvc_tag);
++        // NULL until the access unit's other view (or frame) is here.
++        if (ctx->mvc) {
++            mpi = vd_mvc_frame(ctx->mvc, mpi, mvc_tag);
++            joined = true;
++        } else {
++            mpi = vd_pairs_frame(pairs, mpi, &joined);
++        }
+         if (!mpi)
+             return ret;
+     }
+@@ -1620,6 +1693,14 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
+             return CONTROL_FALSE;
+         *(const char **)arg = ctx->mvc ? "stereo" : "2d";
+         return CONTROL_TRUE;
++    case VDCTRL_GET_FRAME_PAIRS:
++        if (ctx->pairs) {
++            *(const char **)arg = vd_pairs_joining(ctx->pairs) ? "stereo" : "frames";
++        } else {
++            *(const char **)arg = ctx->pairs_refused ? "frames" :
++                                  ctx->pairs_tagged ? "tagged" : "no";
++        }
++        return CONTROL_TRUE;
+     }
+     return CONTROL_UNKNOWN;
+ }
+@@ -1697,6 +1778,8 @@ static struct mp_decoder *create(struct mp_filter *parent,
+ 
+     if (vd_mvc_by_params(codec))
+         mvc_start(vd, false);
++    ctx->pairs_tagged = vd_pairs_by_params(codec);
++    pairs_start(vd);
+ 
+     reinit(vd);
+ 
+--- /dev/null
++++ b/video/decode/vd_pairs.c
+@@ -0,0 +1,551 @@
++/*
++ * Frame-sequential 3D decoded as stereo pairs: see vd_pairs.h.
++ *
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or modify it under the
++ * terms of the GNU General Public License as published by the Free Software
++ * Foundation; either version 3 of the License, or (at your option) any later
++ * version.
++ *
++ * mpv is distributed in the hope that it will be useful, but WITHOUT ANY
++ * WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
++ * FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
++ * details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with mpv.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <libavcodec/avcodec.h>
++
++#include "mpv_talloc.h"
++#include "common/common.h"
++#include "common/msg.h"
++#include "demux/packet.h"
++#include "demux/stheader.h"
++#include "video/csputils.h"
++#include "video/mp_image.h"
++#include "video/mp_image_pool.h"
++#include "video/decode/mvc/mvc_internal.h"
++#include "vd_pairs.h"
++
++// Frames in a row without a pair before playing the frames as they are: a
++// few seconds, far beyond what a seek or a damaged frame drops.
++#define GIVE_UP_FRAMES 240
++
++// Access units whose frame packing SEI is kept until their frames are
++// decoded: the decoder's reorder delay and threads hold far fewer.
++#define TAG_RING 64
++
++// SEI read from an access unit: frame packing follows the encoder's own
++// messages (x264 writes its settings, about 1 KiB) in the first ones.
++#define SEI_MAX 8192
++
++// Frame rates the timestamps may fit (see choose_rate()).
++#define MAX_RATES 8
++
++enum codec { OTHER, H264, HEVC };
++
++struct rate {
++    double period;
++    bool standard;
++    bool fits;
++};
++
++struct tag {
++    double pts;
++    bool frame0;
++};
++
++struct vd_pairs {
++    struct mp_log *log;
++    enum codec codec;
++    int length_size;            // NAL length field size, 0 for Annex B
++    bool right_first;           // frame 0 is the right eye's
++    double origin;              // the stream's first frame: a frame 0
++    double period;              // one frame's duration; 0 until known
++    double fps;                 // the stream's frame rate as given, if any
++    double quantum;             // timestamps' precision
++    struct rate rates[MAX_RATES];
++    int num_rates;
++    double span_t;              // the first frame since the last reset
++    double last_t;              // the last frame
++
++    struct tag tags[TAG_RING];  // frame packing SEI by access unit
++    int num_tags, next_tag;
++    int tags_agree, tags_disagree;  // ...with the frame next to them
++    bool tags_bad;              // they don't alternate: go by time alone
++
++    int64_t arrival;            // frames since the last reset
++    struct mp_image *held;      // the next joined frame, its frame 0 in place
++    double held_t;
++    int held_half;              // frame 0's half: 0 left, 1 right
++    int unpaired;               // frames since the last pair
++    bool gave_up;
++    struct mp_image_pool *pool;
++};
++
++static const int standard_rates[][2] = {
++    {24000, 1001}, {24, 1}, {25, 1}, {30000, 1001}, {30, 1}, {48000, 1001},
++    {48, 1}, {50, 1}, {60000, 1001}, {60, 1}, {72, 1}, {90, 1}, {100, 1},
++    {120000, 1001}, {120, 1}, {144, 1}, {240, 1},
++};
++
++// Frames are counted from the start of the stream, so the frame rate must be
++// exact: a rate off by 1e-6 is off by a frame within two hours. Containers
++// give it rounded (Matroska in whole nanoseconds per frame) or estimated
++// (MP4's average over the whole stream), so it is taken from the frames'
++// timestamps: of the standard rates near the one given (and that one), those
++// every frame's time fits, counting from the first frame since the last
++// seek, to their precision. Until one is left: a standard rate first, the
++// nearest to the one given.
++static void add_rates(struct vd_pairs *p, double fps, double within)
++{
++    p->num_rates = 0;
++    for (int n = 0; n < MP_ARRAY_SIZE(standard_rates); n++) {
++        double rate = (double)standard_rates[n][0] / standard_rates[n][1];
++        if (fabs(fps - rate) <= rate * within && p->num_rates < MAX_RATES - 1) {
++            p->rates[p->num_rates++] = (struct rate){
++                (double)standard_rates[n][1] / standard_rates[n][0], true, true};
++        }
++    }
++    p->rates[p->num_rates++] = (struct rate){1 / fps, false, true};
++}
++
++static void choose_rate(struct vd_pairs *p)
++{
++    const struct rate *best = NULL;
++    for (int n = 0; n < p->num_rates; n++) {
++        const struct rate *r = &p->rates[n];
++        if (!r->fits)
++            continue;
++        if (!best || (r->standard && !best->standard) ||
++            (r->standard == best->standard &&
++             fabs(1 / r->period - p->fps) < fabs(1 / best->period - p->fps)))
++            best = r;
++    }
++    if (best && best->period != p->period) {
++        p->period = best->period;
++        MP_VERBOSE(p, "Frame-sequential 3D: %.4f fps.\n", 1 / p->period);
++    }
++}
++
++// A frame's time: rules out the rates it doesn't fit. One that fits none
++// (an MP4's first frame, stretched to start with the audio) starts the count
++// again.
++static void fit_rates(struct vd_pairs *p, double t)
++{
++    if (t == MP_NOPTS_VALUE)
++        return;
++    if (!p->num_rates && p->last_t != MP_NOPTS_VALUE && t > p->last_t) {
++        // No rate given: the one of the first two frames.
++        p->fps = 1 / (t - p->last_t);
++        add_rates(p, p->fps, 0.03);
++        choose_rate(p);
++    }
++    p->last_t = t;
++    if (p->span_t == MP_NOPTS_VALUE) {
++        p->span_t = t;
++        return;
++    }
++    double d = t - p->span_t;
++    bool fits[MAX_RATES], any = false;
++    for (int n = 0; n < p->num_rates; n++) {
++        double period = p->rates[n].period;
++        fits[n] = fabs(d - round(d / period) * period) <= 2 * p->quantum + 1e-7;
++        any |= fits[n] && p->rates[n].fits;
++    }
++    if (!any) {
++        p->span_t = t;
++        return;
++    }
++    for (int n = 0; n < p->num_rates; n++)
++        p->rates[n].fits &= fits[n];
++    choose_rate(p);
++}
++
++static enum codec codec_of(struct mp_codec_params *c)
++{
++    if (c->codec && strcmp(c->codec, "h264") == 0)
++        return H264;
++    if (c->codec && strcmp(c->codec, "hevc") == 0)
++        return HEVC;
++    return OTHER;
++}
++
++// The NAL length field size of a stream's packets: avcC and hvcC give it;
++// Annex B (0) has no length fields.
++static int length_size_of(struct mp_codec_params *c, enum codec codec)
++{
++    const uint8_t *d = c->lav_codecpar ? c->lav_codecpar->extradata : c->extradata;
++    int size = c->lav_codecpar ? c->lav_codecpar->extradata_size : c->extradata_size;
++    if (!d)
++        return 0;
++    if (codec == H264 && size >= 7 && d[0] == 1)
++        return (d[4] & 3) + 1;
++    // As FFmpeg tells hvcC from Annex B: not a start code.
++    if (codec == HEVC && size >= 23 && (d[0] || d[1] || d[2] > 1))
++        return (d[21] & 3) + 1;
++    return 0;
++}
++
++struct fpa {
++    bool frame0;            // current_frame_is_frame0_flag
++    int interpretation;     // content_interpretation_type: 2 frame 0 is right
++};
++
++// A frame packing arrangement SEI message (H.264 D.1.25, HEVC D.2.16; alike
++// up to the fields read): frame-sequential (type 5) only.
++static bool read_fpa(const uint8_t *d, size_t n, struct fpa *fpa)
++{
++    struct bitreader br;
++    br_init(&br, d, n);
++    br_ue(&br);                         // frame_packing_arrangement_id
++    if (br_u1(&br))                     // ..._cancel_flag
++        return false;
++    unsigned type = br_u(&br, 7);
++    br_u1(&br);                         // quincunx_sampling_flag
++    unsigned interpretation = br_u(&br, 6);
++    br_u(&br, 3);                       // spatial_flipping_flag, frame0_flipped_flag,
++                                        // field_views_flag
++    bool frame0 = br_u1(&br);
++    if (br.overrun || type != 5)
++        return false;
++    *fpa = (struct fpa){frame0, interpretation};
++    return true;
++}
++
++// An SEI NAL unit, its header `header` bytes long: its frame packing message.
++static bool read_sei(const uint8_t *nal, size_t n, int header, struct fpa *fpa)
++{
++    uint8_t rbsp[SEI_MAX];
++    size_t size = 0;
++    int zeros = 0;
++    for (size_t i = header; i < n && size < sizeof(rbsp); i++) {
++        if (zeros >= 2 && nal[i] == 3) {
++            zeros = 0;
++            continue;
++        }
++        zeros = nal[i] ? 0 : zeros + 1;
++        rbsp[size++] = nal[i];
++    }
++    size_t pos = 0;
++    // Messages up to the RBSP's trailing bits.
++    while (pos < size && !(rbsp[pos] == 0x80 && pos + 1 == size)) {
++        size_t type = 0, len = 0;
++        while (pos < size && rbsp[pos] == 0xff)
++            type += rbsp[pos++];
++        if (pos == size)
++            break;
++        type += rbsp[pos++];
++        while (pos < size && rbsp[pos] == 0xff)
++            len += rbsp[pos++];
++        if (pos == size)
++            break;
++        len += rbsp[pos++];
++        if (len > size - pos)
++            break;  // cut short (or beyond what was read)
++        if (type == 45 && read_fpa(rbsp + pos, len, fpa))
++            return true;
++        pos += len;
++    }
++    return false;
++}
++
++// The next Annex B start code's first byte at or after `from`, or n.
++static size_t next_start_code(const uint8_t *d, size_t n, size_t from)
++{
++    for (size_t i = from; i + 3 <= n; i++) {
++        if (d[i + 2] > 1) {
++            i += 2;
++        } else if (!d[i] && !d[i + 1] && d[i + 2] == 1) {
++            return i;
++        }
++    }
++    return n;
++}
++
++// The frame packing SEI of a packet's access unit: in the SEI NAL units
++// before its first slice.
++static bool packet_fpa(enum codec codec, int length_size, const uint8_t *d,
++                       size_t n, struct fpa *fpa)
++{
++    size_t pos = length_size ? 0 : next_start_code(d, n, 0);
++    while (pos < n) {
++        size_t start, end;
++        if (length_size) {
++            if (n - pos <= (size_t)length_size)
++                break;
++            size_t len = 0;
++            for (int i = 0; i < length_size; i++)
++                len = (len << 8) | d[pos + i];
++            start = pos + length_size;
++            if (!len || len > n - start)
++                break;
++            end = pos = start + len;
++        } else {
++            start = pos + 3;
++            end = pos = next_start_code(d, n, start);
++            while (end > start && !d[end - 1])
++                end--;  // a 4-byte start code's leading zero
++        }
++        if (end <= start)
++            continue;
++        int type = codec == HEVC ? (d[start] >> 1) & 0x3f : d[start] & 0x1f;
++        if (codec == HEVC ? type < 32 : type >= 1 && type <= 5)
++            break;  // a slice: the access unit's SEI came before
++        int header = codec == HEVC ? 2 : 1;
++        bool sei = codec == HEVC ? type == 39 : type == 6;
++        if (sei && end - start > header &&
++            read_sei(d + start, end - start, header, fpa))
++            return true;
++    }
++    return false;
++}
++
++static bool read_packet(enum codec codec, int length_size,
++                        struct demux_packet *pkt, struct fpa *fpa)
++{
++    if (codec == OTHER || !pkt || pkt->is_cached || pkt->is_wrapped_avframe ||
++        !pkt->buffer)
++        return false;
++    return packet_fpa(codec, length_size, pkt->buffer, pkt->len, fpa);
++}
++
++int vd_pairs_by_params(struct mp_codec_params *c)
++{
++    if (c->stereo_mode == MP_STEREO3D_AL)
++        return 1;
++    if (c->stereo_mode == MP_STEREO3D_AR)
++        return 2;
++    return 0;
++}
++
++int vd_pairs_in_packet(struct mp_codec_params *c, struct demux_packet *pkt)
++{
++    enum codec codec = codec_of(c);
++    struct fpa fpa;
++    if (!read_packet(codec, length_size_of(c, codec), pkt, &fpa))
++        return 0;
++    return fpa.interpretation == 2 ? 2 : 1;
++}
++
++struct vd_pairs *vd_pairs_create(void *talloc_ctx, struct mp_log *log,
++                                 struct mp_codec_params *c, bool right_first)
++{
++    struct vd_pairs *p = talloc_zero(talloc_ctx, struct vd_pairs);
++    if (!p)
++        return NULL;
++    p->log = log;
++    p->codec = codec_of(c);
++    p->length_size = length_size_of(c, p->codec);
++    p->right_first = right_first;
++    p->origin = c->start_pts != MP_NOPTS_VALUE ? c->start_pts : 0;
++    p->fps = c->fps > 0 ? c->fps : 0;
++    // At least a millisecond: Matroska's timestamps are whole ones (mpv's
++    // demuxer gives no timebase), and a remux keeps them so in any container.
++    p->quantum = c->native_tb_num > 0 && c->native_tb_den > 0 ?
++                 (double)c->native_tb_num / c->native_tb_den : 0;
++    p->quantum = MPMAX(p->quantum, 0.001);
++    if (p->fps) {
++        add_rates(p, p->fps, 0.01);
++        choose_rate(p);
++    }
++    p->span_t = p->last_t = MP_NOPTS_VALUE;
++    p->pool = mp_image_pool_new(p);
++    MP_VERBOSE(p, "Frame-sequential 3D: joining pairs of frames, %s eye first, "
++               "from %.3f s at %.3f fps.\n", right_first ? "right" : "left",
++               p->origin, p->period ? 1 / p->period : 0.0);
++    return p;
++}
++
++// Whether frames `a` and `b` (in seconds) are next to each other.
++static bool adjacent(struct vd_pairs *p, double a, double b)
++{
++    return fabs(fabs(b - a) - p->period) < p->period / 4;
++}
++
++void vd_pairs_packet(struct vd_pairs *p, struct demux_packet *pkt)
++{
++    struct fpa fpa;
++    if (!read_packet(p->codec, p->length_size, pkt, &fpa))
++        return;
++    if (fpa.interpretation == 1 || fpa.interpretation == 2)
++        p->right_first = fpa.interpretation == 2;
++    if (pkt->pts == MP_NOPTS_VALUE || p->tags_bad)
++        return;
++    // A broken stream that marks every frame alike (a splice only some).
++    if (p->period > 0) {
++        for (int n = 0; n < p->num_tags; n++) {
++            if (adjacent(p, p->tags[n].pts, pkt->pts)) {
++                if (p->tags[n].frame0 == fpa.frame0) {
++                    p->tags_disagree++;
++                } else {
++                    p->tags_agree++;
++                }
++            }
++        }
++        if (p->tags_disagree >= 4 && p->tags_disagree * 2 > p->tags_agree) {
++            MP_WARN(p, "Frame-sequential 3D: the frames' frame packing doesn't "
++                    "alternate; pairing them by their timestamps.\n");
++            p->tags_bad = true;
++            p->num_tags = 0;
++            return;
++        }
++    }
++    p->tags[p->next_tag] = (struct tag){pkt->pts, fpa.frame0};
++    p->next_tag = (p->next_tag + 1) % TAG_RING;
++    p->num_tags = MPMIN(p->num_tags + 1, TAG_RING);
++}
++
++// Whether the frame at time t is frame 0 (1) or 1 (0), or -1 if it lies off
++// the frame rate's grid (half way between two frames): by the nearest frame
++// packing SEI, else by its frame number from the start of the stream.
++static int frame0_at(struct vd_pairs *p, double t)
++{
++    if (t == MP_NOPTS_VALUE || !(p->period > 0))
++        return !(p->arrival & 1);  // the order alone
++    const struct tag *near = NULL;
++    for (int n = 0; n < p->num_tags; n++) {
++        if (!near || fabs(t - p->tags[n].pts) < fabs(t - near->pts))
++            near = &p->tags[n];
++    }
++    double frames = (t - (near ? near->pts : p->origin)) / p->period;
++    double k = round(frames);
++    if (fabs(frames - k) > 0.45)
++        return -1;
++    bool odd = llabs((long long)k) & 1;
++    return (near ? near->frame0 : true) != odd;
++}
++
++static void crop_view(struct mp_image *img)
++{
++    if (mp_image_crop_valid(&img->params))
++        mp_image_crop_rc(img, img->params.crop);
++}
++
++static void copy_half(struct mp_image *out, int half, struct mp_image *view)
++{
++    struct mp_image dst = *out;
++    int w = out->w / 2;
++    mp_image_crop(&dst, half * w, 0, (half + 1) * w, out->h);
++    mp_image_copy(&dst, view);
++}
++
++static void give_up(struct vd_pairs *p, const char *why)
++{
++    MP_WARN(p, "Frame-sequential 3D: %s; playing the frames as they are.\n", why);
++    p->gave_up = true;
++    TA_FREEP(&p->held);
++}
++
++// Frame 0 of the next pair: copied into place in a new joined frame (which
++// keeps no decoder buffer waiting).
++static void hold(struct vd_pairs *p, struct mp_image *img, double t)
++{
++    if (p->held)
++        MP_VERBOSE(p, "Dropping a frame 0 without its frame 1.\n");
++    TA_FREEP(&p->held);
++    if (img->hwctx) {
++        give_up(p, "hardware frames can't be joined");
++        return;
++    }
++    struct mp_image view = *img;
++    crop_view(&view);
++    int w = view.w, h = view.h;
++    if (w > VD_PAIRS_MAX_SIZE || h > VD_PAIRS_MAX_SIZE) {
++        give_up(p, "the frames are too large to join");
++        return;
++    }
++    if (w & (img->fmt.align_x - 1)) {
++        give_up(p, "the frames' width can't be split in two");
++        return;
++    }
++    struct mp_image *out = mp_image_pool_get(p->pool, img->imgfmt, 2 * w, h);
++    if (!out)
++        return;
++    mp_image_copy_attributes(out, img);
++    out->params.crop = (struct mp_rect){0, 0, 2 * w, h};
++    out->params.stereo3d = MP_STEREO3D_SBS2L;
++    p->held_half = p->right_first;
++    copy_half(out, p->held_half, &view);
++    p->held = out;
++    p->held_t = t;
++}
++
++// Frame 1: the joined pair, if it fits frame 0 held.
++static struct mp_image *complete(struct vd_pairs *p, struct mp_image *img)
++{
++    struct mp_image *out = p->held;
++    p->held = NULL;
++    struct mp_image view = *img;
++    crop_view(&view);
++    if (img->hwctx || img->imgfmt != out->imgfmt || 2 * view.w != out->w ||
++        view.h != out->h) {
++        MP_VERBOSE(p, "Dropping a pair of frames that differ in format.\n");
++        talloc_free(out);
++        return NULL;
++    }
++    copy_half(out, !p->held_half, &view);
++    double d0 = out->pkt_duration, d1 = img->pkt_duration;
++    out->pkt_duration = d0 > 0 && d1 > 0 ? d0 + d1 : p->period > 0 ? 2 * p->period : -1;
++    return out;
++}
++
++struct mp_image *vd_pairs_frame(struct vd_pairs *p, struct mp_image *img,
++                                bool *joined)
++{
++    *joined = false;
++    if (p->gave_up)
++        return img;
++    double t = img->pts != MP_NOPTS_VALUE ? img->pts : img->dts;
++    fit_rates(p, t);
++    int frame0 = frame0_at(p, t);
++    p->arrival++;
++    struct mp_image *out = NULL;
++    if (frame0 == 1) {
++        hold(p, img, t);
++    } else if (frame0 == 0 && p->held) {
++        bool next = t == MP_NOPTS_VALUE || p->held_t == MP_NOPTS_VALUE ||
++                    !(p->period > 0) || adjacent(p, p->held_t, t);
++        if (next) {
++            out = complete(p, img);
++        } else {
++            MP_VERBOSE(p, "Dropping frames without their pair.\n");
++            TA_FREEP(&p->held);
++        }
++    } else if (frame0 == 0) {
++        MP_VERBOSE(p, "Dropping a frame 1 without its frame 0.\n");
++    } else {
++        MP_VERBOSE(p, "Dropping a frame off the frame rate (%.3f s).\n", t);
++        TA_FREEP(&p->held);
++    }
++    talloc_free(img);
++    if (out) {
++        p->unpaired = 0;
++        *joined = true;
++        return out;
++    }
++    if (!p->gave_up && ++p->unpaired >= GIVE_UP_FRAMES)
++        give_up(p, "no pairs of frames");
++    return NULL;
++}
++
++bool vd_pairs_joining(struct vd_pairs *p)
++{
++    return !p->gave_up;
++}
++
++void vd_pairs_reset(struct vd_pairs *p)
++{
++    TA_FREEP(&p->held);
++    p->num_tags = p->next_tag = 0;
++    p->arrival = 0;
++    p->unpaired = 0;
++    p->span_t = p->last_t = MP_NOPTS_VALUE;
++}
+--- /dev/null
++++ b/video/decode/vd_pairs.h
+@@ -0,0 +1,80 @@
++/*
++ * Frame-sequential 3D decoded as stereo pairs.
++ *
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or modify it under the
++ * terms of the GNU General Public License as published by the Free Software
++ * Foundation; either version 3 of the License, or (at your option) any later
++ * version.
++ *
++ * mpv is distributed in the hope that it will be useful, but WITHOUT ANY
++ * WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
++ * FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
++ * details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with mpv.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include <stdbool.h>
++
++// Frame-sequential 3D (frame packing arrangement type 5 in H.264 or HEVC,
++// Matroska StereoMode 13 and 14) holds the two eyes' pictures of each moment
++// as two frames in a row: "frame 0", then "frame 1". Which of them is the
++// left eye's, the stream says (content interpretation); left first if not.
++//
++// Decoded frames are joined again in pairs, in presentation order, into one
++// frame per moment: both eyes side by side, the left eye's first, each at
++// full size, with frame 0's timestamps and both frames' duration. A frame is
++// frame 0 or 1:
++//  - by the frame packing SEI of its own access unit (read from the packets,
++//    not the decoder, which on some hardware passes none on), or of the
++//    nearest one that has it, counting frames by their timestamps;
++//  - else by its frame number from the start of the stream: frame 0 first.
++// Frame 1 joins the frame 0 right before it, and nothing else; a frame
++// without its pair (a seek that lands on frame 1, as a keyframe that is
++// frame 1 does, or a frame the decoder dropped) is dropped. So every frame
++// shown holds the two eyes of one moment, the same way round, wherever
++// playback starts.
++//
++// The decoder must not drop frames, and must decode to software frames (the
++// pairs are copied together in memory). Streams whose frames never pair (no
++// constant frame rate, frames too large) play their frames as they are.
++
++struct demux_packet;
++struct mp_codec_params;
++struct mp_image;
++struct mp_log;
++struct vd_pairs;
++
++// Whether a stream is frame-sequential 3D: 0 not (or not known), 1 left eye
++// first, 2 right eye first. By its parameters (the container's stereo mode),
++// or by a packet's frame packing SEI (H.264 and HEVC).
++int vd_pairs_by_params(struct mp_codec_params *c);
++int vd_pairs_in_packet(struct mp_codec_params *c, struct demux_packet *pkt);
++
++// right_first: the stream's frame 0 is the right eye's (when its frames don't
++// say). NULL when out of memory. Free with talloc_free().
++struct vd_pairs *vd_pairs_create(void *talloc_ctx, struct mp_log *log,
++                                 struct mp_codec_params *c, bool right_first);
++
++// A packet about to be decoded: its frame packing SEI, if any.
++void vd_pairs_packet(struct vd_pairs *p, struct demux_packet *pkt);
++
++// A decoded software picture. Takes it; returns the frame to show, if any:
++// the joined pair once both frames are there (*joined set), or, once joining
++// gave up, the picture itself.
++struct mp_image *vd_pairs_frame(struct vd_pairs *p, struct mp_image *img,
++                                bool *joined);
++
++// Whether pairs are still joined (false once that gave up).
++bool vd_pairs_joining(struct vd_pairs *p);
++
++// Seek or flush: forgets a half pair and the frames' SEI seen so far.
++void vd_pairs_reset(struct vd_pairs *p);
++
++// The largest picture joined (each eye's): twice as wide must fit a texture.
++#define VD_PAIRS_MAX_SIZE 4096

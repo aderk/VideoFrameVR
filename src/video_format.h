@@ -27,8 +27,11 @@ constexpr float fisheyeDegrees(Projection p) {
 }
 constexpr bool isFisheye(Projection p) { return fisheyeDegrees(p) > 0; }
 
-// How the two eye images are packed into one video frame.
-enum class StereoLayout { Mono, SideBySide, TopBottom, kCount };
+// How the two eye images are packed into the video: side by side or one
+// above the other in each frame, or (FrameInterleaved, "frame-sequential")
+// each in a frame of its own, the eyes' frames of a moment one after the
+// other.
+enum class StereoLayout { Mono, SideBySide, TopBottom, FrameInterleaved, kCount };
 
 // Flat 3D only: whether each eye was squeezed to half the width (side by
 // side) or height (top-bottom) to fit a normal frame, as on 3D Blu-ray rips
@@ -54,11 +57,31 @@ StereoLayout nextStereo(StereoLayout s);
 // its base view alone (2D) where the views can't be decoded together.
 enum class TwoViews { No, Both, BaseOnly };
 
+// A frame-interleaved video as mpv decodes it (its video-frame-pairs):
+// not known to be one (No); tagged so (a frame packing SEI, Matroska's
+// StereoMode), its frames shown as they are as asked (Tagged); each pair of
+// frames joined into one frame, both eyes side by side at full size
+// (Joined); or asked to join but its frames don't pair, shown as they are
+// (Apart).
+enum class FramePairs { No, Tagged, Joined, Apart };
+// How mpv is asked to show a frame-interleaved video's frames (its
+// vd-lavc-frame-pairs): joined in pairs (Join), as they are (Apart), or as
+// the video's own tag says (Auto).
+enum class FramePairsOption { Auto, Join, Apart };
+
+// The format of the picture mpv hands the scene: a frame-interleaved
+// video's joined frames are full side by side, its frames shown as they
+// are one eye's each (flat). Any other is the format itself.
+VideoFormat framePicture(const VideoFormat& format, bool joined);
+
 // Guesses the format from common tags in the file name (e.g. "_180_SBS",
 // "_360_TB", "FISHEYE180", "MKX200"), falling back to typical VR frame sizes.
-// Two-view video is flat: full side by side, or 2D.
+// Two-view video is flat: full side by side, or 2D. A video mpv found tagged
+// frame-interleaved (`pairs` Tagged or Joined), or named so
+// ("_framesequential", "_frame-interleaved"), is frame-interleaved; its
+// size is that of one frame (one eye's).
 VideoFormat guessVideoFormat(const std::string& path, int width, int height,
-                             TwoViews views = TwoViews::No);
+                             TwoViews views = TwoViews::No, FramePairs pairs = FramePairs::No);
 
 // ... and whether it rests on the frame's size alone: an untagged video's
 // 2:1 frame taken as 180° side by side, or its 1:1 frame as 360° top-bottom
@@ -68,7 +91,11 @@ struct FormatGuess {
   bool bySize = false;
 };
 FormatGuess guessFormat(const std::string& path, int width, int height,
-                        TwoViews views = TwoViews::No);
+                        TwoViews views = TwoViews::No, FramePairs pairs = FramePairs::No);
+
+// Whether the file name marks a frame-interleaved video ("framesequential",
+// "frame_sequential", "frame-interleaved", ...).
+bool hasFrameInterleavedTag(const std::string& path);
 
 // Whether a video is VR (or 360°) rather than flat 2D, without opening it,
 // for lists that tell them apart (docs/stash.md). By its frame: 2:1 (aspect
@@ -77,7 +104,7 @@ FormatGuess guessFormat(const std::string& path, int width, int height,
 bool isVrFrame(int width, int height);
 // By its file name: one of the tags guessVideoFormat() reads ("180", "sbs",
 // "lr", "fisheye190", "oculus", "vr", ...) as a whole word, the name split
-// at spaces and _ - . [ ] ( ).
+// at spaces and _ - . [ ] ( ), or a frame-interleaved tag.
 bool hasVrNameTag(const std::string& path);
 
 // Whether a flat 3D video's eyes are squeezed to half size (chosen by hand).

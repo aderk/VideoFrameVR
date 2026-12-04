@@ -75,11 +75,13 @@ void SeekPreview::show(double fraction, const Playing& playing, const CurvedPane
   const PreviewSource::State state = source_->state();
   timeOnly_ = state == PreviewSource::State::Unavailable;
   format_ = playing.format;
-  // One picture, where playback shows both views side by side.
+  // One picture, where playback shows both views side by side; a
+  // frame-interleaved video's frames one at a time (one eye's each).
   if (playing.views == TwoViews::Both && source_->baseViewOnly()) {
     format_.stereo = StereoLayout::Mono;
     format_.packing = Packing::Auto;
   }
+  format_ = framePicture(format_, false);
   flip_ = playing.flip;
   stereo_ = playing.stereo;
   // Until the first frame arrives, a placeholder says it is loading; later

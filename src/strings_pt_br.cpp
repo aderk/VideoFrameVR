@@ -23,6 +23,7 @@ Strings brazilianPortugueseStrings(const Strings& english) {
   s.stereo[0] = "Mono";
   s.stereo[1] = "3D lado a lado";
   s.stereo[2] = "3D cima e baixo";
+  s.stereo[3] = "3D quadro a quadro";
   s.curved = "Curva";
   s.passthrough = "Passthrough neste vídeo";
   s.passthroughHint = "Veja o ambiente através do vídeo. Salvo para este vídeo.";
@@ -65,6 +66,7 @@ Strings brazilianPortugueseStrings(const Strings& english) {
   s.stereoShort[0] = "Mono";
   s.stereoShort[1] = "3D ⇆";
   s.stereoShort[2] = "3D ⇅";
+  s.stereoShort[3] = "3D ⇉";
   s.tipDelete = "Excluir vídeo";
   s.tipPrevious = "Vídeo anterior";
   s.tipNext = "Próximo vídeo";

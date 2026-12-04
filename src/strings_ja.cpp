@@ -23,6 +23,7 @@ Strings japaneseStrings(const Strings& english) {
   s.stereo[0] = "モノラル";
   s.stereo[1] = "3D 左右分割";
   s.stereo[2] = "3D 上下分割";
+  s.stereo[3] = "3D フレームシーケンシャル";
   s.curved = "湾曲";
   s.passthrough = "この動画のパススルー";
   s.passthroughHint = "動画越しに周囲を表示。この動画に保存されます。";
@@ -65,6 +66,7 @@ Strings japaneseStrings(const Strings& english) {
   s.stereoShort[0] = "モノラル";
   s.stereoShort[1] = "3D ⇆";
   s.stereoShort[2] = "3D ⇅";
+  s.stereoShort[3] = "3D ⇉";
   s.tipDelete = "動画を削除";
   s.tipPrevious = "前の動画";
   s.tipNext = "次の動画";

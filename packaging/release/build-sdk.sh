@@ -139,6 +139,9 @@ patch -d "$mpv_source" -p1 < /src/packaging/mpv/mpv-mvc.patch
 # Both: picture subtitles handed to the app (src/subtitle_export.h).
 cp /src/src/subtitle_export.h "$mpv_source/video/out/"
 patch -d "$mpv_source" -p1 < /src/packaging/mpv/mpv-subtitle-export.patch
+# Both: frame-sequential 3D, each pair of frames joined side by side. The
+# Frame's patches apply on top of it.
+patch -d "$mpv_source" -p1 < /src/packaging/mpv/mpv-frame-pairs.patch
 if [[ $arch == aarch64 ]]; then
   patch -d "$mpv_source" -p1 < /src/packaging/frame/mpv-v4l2-reset.patch
   patch -d "$mpv_source" -p1 < /src/packaging/frame/mpv-v4l2-hardware-only.patch

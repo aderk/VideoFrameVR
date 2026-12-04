@@ -1390,7 +1390,7 @@ struct Strings {
   const char* photoFailed;    // a photo that can't be read or decoded
   const char* format;
   const char* projections[7];  // by Projection value
-  const char* stereo[3];
+  const char* stereo[4];
   const char* curved;
   const char* passthrough;
   const char* passthroughHint;
@@ -1424,7 +1424,7 @@ struct Strings {
   const char* zoom;
   const char* reset;
   const char* projectionShort[7];   // format tiles
-  const char* stereoShort[3];
+  const char* stereoShort[4];
   // Tooltips of icon buttons.
   const char* tipDelete;
   const char* tipPrevious;

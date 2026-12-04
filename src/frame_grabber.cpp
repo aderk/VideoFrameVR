@@ -61,6 +61,9 @@ bool FrameGrabber::init(GlInterop& interop, const std::string& hwdec, int maxWid
   mpv_set_option_string(mpv_, "deband", "no");
   mpv_set_option_string(mpv_, "dither-depth", "no");
   mpv_set_option_string(mpv_, "ytdl", "no");  // as VideoPlayer: links open without yt-dlp
+  // A frame-interleaved video's frames one at a time, as the keyframes
+  // are: SeekPreview shows one eye's (an mpv without the option ignores it).
+  mpv_set_option_string(mpv_, "vd-lavc-frame-pairs", "no");
   // Silent: no file names in the console output.
   mpv_set_option_string(mpv_, "terminal", "no");
   mpv_set_option_string(mpv_, "msg-level", "all=no");
