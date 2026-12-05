@@ -184,7 +184,7 @@ void printControls() {
       "  + / -        volume\n"
       "  M            mute\n"
       "  P            projection: flat / 180 / 360 / fisheye 180 / 190 / 200 / 360 cubemap\n"
-      "  L            stereo layout: mono / side-by-side / top-bottom\n"
+      "  L            stereo layout: mono / side-by-side / top-bottom / frame-interleaved\n"
       "  C            curved / flat screen (the curve itself: video settings)\n"
       "  T            passthrough on / off (the headset's cameras; in green: Settings)\n"
       "  W/S          screen closer / farther\n"
@@ -1037,7 +1037,7 @@ int run(Options opts) {
       case V::KeyShrink:
         if (!xr.alphaBlendSupported() && !roomKeyed()) return said.noRoom;
         if (!running.video.passthrough) return said.needsPassthrough;
-        if (packedMask(running.currentFile, running.video) && maskFormat(running.format)) return said.ownMask;
+        if (packedMask(running.currentFile, running.video) && maskFormat(running.picture())) return said.ownMask;
         if (!running.video.greenScreen.on) return strings().gestures.needsRemoveBackground;
         // As the menu hides their sliders: Automatic found nothing to remove.
         if (!running.video.keyRemoves()) return strings().gestures.nothingRemoved;
@@ -1279,7 +1279,7 @@ int run(Options opts) {
     for (const Offline::Download& d : downloaded) library.addCopy(d.path, d.oshash, d.size, d.mtime);
     passthrough.poll(autoPassthroughOn);
 
-    subtitles.update(running.format);
+    subtitles.update(running.picture());
     running.applyPassthroughToggle(passthroughAvailable, passthrough);
     // Passthrough, where the runtime blends (the Frame itself, or a PC whose
     // runtime shows the headset's camera): the eye images are blended over
@@ -1612,7 +1612,7 @@ int run(Options opts) {
     if (running.format.projection == Projection::Flat && videoImage && headValid) {
       ScreenControl::Frame screenFrame;
       screenFrame.up = up;
-      screenFrame.aspect = eyeDisplayAspect(running.format, frameAspect);
+      screenFrame.aspect = eyeDisplayAspect(running.picture(), frameAspect);
       screenFrame.dt = dt;
       screenFrame.now = now;
       screenFrame.onMenu[0] = onMenu[0];
@@ -1764,7 +1764,7 @@ int run(Options opts) {
   // Fills this frame's `focusIn`, which later phases read too.
   auto findFocus = [&](FocusInput& focusIn, const FocusSettings& focusSettings) {
     focusIn.settings = focusSettings;
-    focusIn.format = running.format;
+    focusIn.format = running.picture();
     focusIn.video = running.currentFile;
     focusIn.shown = videoImage != nullptr;
     focusIn.texture = videoTexture;
@@ -1795,7 +1795,7 @@ int run(Options opts) {
     // Only passthrough the eye images show: without alpha blending or
     // key green the video is drawn whole.
     focusIn.seeThrough = seeThrough(alphaPassthrough || keyPassthrough,
-                                    packedMask(running.currentFile, running.video), running.format,
+                                    packedMask(running.currentFile, running.video), running.picture(),
                                     running.video, !photo && player.tvGammaImage(), keyPicking);
     // A second layer not found yet (by the keyframe check, which may not
     // have run or answered): looked for while the video plays.
@@ -1901,6 +1901,8 @@ int run(Options opts) {
     view.crashedLastRun =
         previousRunCrashed() && diagnostics.state() != DiagnosticsExport::State::Saved;
     view.playback = player.playback();
+    // A frame-interleaved video's pictures: a pair of its frames each.
+    if (player.framesJoined()) view.playback.fps /= 2;
     view.hardwareAv1 = player.hardwareAv1();
     stickSeek.fill(view.playback);
     view.softwareDecoding = softwareSince && now - *softwareSince >= 1.0;
@@ -1932,7 +1934,7 @@ int run(Options opts) {
     view.focus.settings = focusSettings;
     view.focus.preferences = settings.focusPrefs;
     view.focus.own = running.video.hasFocus;
-    view.focus.supported = stereoCorrectionSupported(running.format) && xr.eyeCount() == 2;
+    view.focus.supported = stereoCorrectionSupported(running.picture()) && xr.eyeCount() == 2;
     view.focus.unavailable = !autofocus.available();
     view.focus.targetNotice = targetNotice(focusTargets.status());
     view.showPerformance = readout.shown();
@@ -2077,7 +2079,7 @@ int run(Options opts) {
     pointerLinear(settings.pointer, scene.pointer);
     VideoDraw& video = scene.video.emplace();
     video.texture = videoImage;
-    video.format = running.format;
+    video.format = running.picture();
     video.frameAspect = frameAspect;
     video.flip = running.flipVideo;
     video.screen = running.screen;
@@ -2104,8 +2106,8 @@ int run(Options opts) {
     video.correction = focusOut.correction;
     shownCorrection = focusOut.correction.eyes[0];
     if (videoImage && xr.eyeCount() > 0) {
-      const ScreenSurface screen(running.screen, eyeDisplayAspect(running.format, frameAspect));
-      describeEyeSampling(samplingLog.line(), running.format, photo ? photoWidth : player.width(),
+      const ScreenSurface screen(running.screen, eyeDisplayAspect(running.picture(), frameAspect));
+      describeEyeSampling(samplingLog.line(), running.picture(), photo ? photoWidth : player.width(),
                           photo ? photoHeight : player.height(), running.screen.zoom,
                           screen.width() / screen.distance(), xr.eyePixelsPerDegree(0, false),
                           photo || settings.videoMipmaps);
@@ -2148,7 +2150,7 @@ int run(Options opts) {
         state.video = !photo && !running.currentFile.empty();
         state.paused = player.playback().paused;
         state.waiting = loading || player.seeking();
-        state.sourceFps = player.playback().fps;
+        state.sourceFps = player.playback().fps / (player.framesJoined() ? 2 : 1);
         state.counts = &player.counts();
         state.codec = &player.playback().videoCodec;
         state.pixelFormat = &player.playback().pixelFormat;

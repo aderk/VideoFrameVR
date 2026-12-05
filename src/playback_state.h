@@ -15,6 +15,7 @@ struct Track {
   std::string codec;
   bool selected = false;
   int64_t sourceId = -1;  // the container's ID for it (a transport stream's PID), -1 if none
+  double aspect = 0;  // a video's frame as shown (the container's width, height and pixel shape), 0 if not known
 };
 
 struct Chapter {
@@ -44,6 +45,8 @@ struct PlaybackState {
   int chapter = -1;  // the current one, -1 = before the first / none
   unsigned chaptersRevision = 0;  // counts the times chapters changed
   TwoViews views = TwoViews::No;  // 3D Blu-ray (MVC) video: as mpv decodes it
+  FramePairs framePairs = FramePairs::No;  // frame-interleaved 3D: as mpv decodes it
+  bool framesTagged = false;  // ... and the video has said it is (once, this file)
   // The A-B loop's points in seconds (VideoPlayer::cycleLoop()): it loops
   // once both are set.
   std::optional<double> loopStart, loopEnd;

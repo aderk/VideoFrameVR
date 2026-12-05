@@ -8,7 +8,8 @@
 // Whether the video brings its own packed mask: as chosen for it by hand,
 // else as its file name says (whatever the format).
 bool packedMask(const std::string& path, const VideoSettings& video);
-// The one layout a packed mask comes in: side-by-side fisheye.
+// The one layout a packed mask comes in: side-by-side fisheye (as a
+// frame-interleaved fisheye video's frames are shown, joined in pairs).
 bool maskFormat(const VideoFormat& format);
 
 // The colours a packed mask is read in: red and blue where its second layer

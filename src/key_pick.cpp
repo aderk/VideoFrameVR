@@ -16,7 +16,7 @@ bool KeyPick::handle(const MenuCommand& c, const RunningVideo& running) {
       // Where the key is used: passthrough on a surround video, without its own mask.
       if (running.video.passthrough && running.video.greenScreen.on && !running.currentFile.empty() &&
           running.format.projection != Projection::Flat &&
-          !(packedMask(running.currentFile, running.video) && maskFormat(running.format))) {
+          !(packedMask(running.currentFile, running.video) && maskFormat(running.picture()))) {
         if (!picking_ || picking_->video != running.currentFile) {
           picker_.cancel();
           picking_ = Picking{running.currentFile, Aiming{}};
@@ -47,7 +47,7 @@ void KeyPick::update(const ControllerState& input, const Frame& frame, const Run
   if (picking_ &&
       (picking_->video != running.currentFile || !frame.menuOpen || !running.video.passthrough ||
        !running.video.greenScreen.on || running.format.projection == Projection::Flat ||
-       (packedMask(running.currentFile, running.video) && maskFormat(running.format))))
+       (packedMask(running.currentFile, running.video) && maskFormat(running.picture()))))
     end();
   const bool aiming = picking_ && std::holds_alternative<Aiming>(picking_->step) && !picker_.busy();
   // Not while the room is peeked at: the video isn't seen.
@@ -69,7 +69,7 @@ void KeyPick::update(const ControllerState& input, const Frame& frame, const Run
                           correction.distance * correction.distance;
       inPicture = normalize(viewer + inPicture * (std::sqrt(std::max(reach, 0.0f)) - along));
     }
-    if (Pressed press; KeyPicker::pointOf(running.format, frame.frameAspect, running.flipVideo, inPicture,
+    if (Pressed press; KeyPicker::pointOf(running.picture(), frame.frameAspect, running.flipVideo, inPicture,
                                           press.uv, press.part))
       picking_->step = press;
     break;

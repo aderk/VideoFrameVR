@@ -49,6 +49,7 @@ constexpr uint64_t kLoadReply = uint64_t(1) << 37;
 constexpr uint64_t kViewsReply = uint64_t(1) << 38;
 constexpr uint64_t kTitleReply = uint64_t(1) << 39;
 constexpr uint64_t kDurationReply = uint64_t(1) << 40;
+constexpr uint64_t kFramePairsReply = uint64_t(1) << 41;
 constexpr uint64_t kPixelPathReply = 2;
 constexpr uint64_t kCommandReply = 3;
 // How long the last file may take to close before a switch counts as failed.
@@ -168,6 +169,16 @@ std::vector<Chapter> parseChapters(const mpv_node& list) {
   return chapters;
 }
 
+// mpv's vd-lavc-frame-pairs for each.
+const char* framePairsValue(FramePairsOption option) {
+  switch (option) {
+    case FramePairsOption::Join: return "yes";
+    case FramePairsOption::Apart: return "no";
+    case FramePairsOption::Auto: break;
+  }
+  return "auto";
+}
+
 // Reads mpv's "track-list" property: an array of maps, one per track.
 std::vector<Track> parseTracks(const mpv_node& list) {
   std::vector<Track> tracks;
@@ -176,6 +187,8 @@ std::vector<Track> parseTracks(const mpv_node& list) {
     const mpv_node& item = list.u.list->values[i];
     if (item.format != MPV_FORMAT_NODE_MAP) continue;
     Track t;
+    int64_t width = 0, height = 0;
+    double par = 1;
     for (int k = 0; k < item.u.list->num; ++k) {
       const std::string key = item.u.list->keys[k];
       const mpv_node& v = item.u.list->values[k];
@@ -186,7 +199,11 @@ std::vector<Track> parseTracks(const mpv_node& list) {
       else if (key == "codec" && v.format == MPV_FORMAT_STRING) t.codec = v.u.string;
       else if (key == "selected" && v.format == MPV_FORMAT_FLAG) t.selected = v.u.flag != 0;
       else if (key == "src-id" && v.format == MPV_FORMAT_INT64) t.sourceId = v.u.int64;
+      else if (key == "demux-w" && v.format == MPV_FORMAT_INT64) width = v.u.int64;
+      else if (key == "demux-h" && v.format == MPV_FORMAT_INT64) height = v.u.int64;
+      else if (key == "demux-par" && v.format == MPV_FORMAT_DOUBLE) par = v.u.double_;
     }
+    if (width > 0 && height > 0 && par > 0) t.aspect = double(width) / height * par;
     tracks.push_back(t);
   }
   return tracks;
@@ -249,6 +266,7 @@ bool VideoPlayer::init(const std::string& hwdec, GlInterop& interop, const MpvGl
     // frame of video memory (8K 10-bit: about 290 MB). mpv keeps 6 for
     // interpolation, which this player doesn't use; 2 played five 6K-8K HEVC
     // files with seeks as 6 did. 3 keeps one in hand: 0.5-0.9 GB less at 8K.
+    // Frame-interleaved video pairs frames, so mpv takes 2 * 3 + 1 = 7 then.
     mpv_set_option_string(mpv_, "hwdec-extra-frames", "3");
   }
   mpv_set_option_string(mpv_, "keep-open", "yes");
@@ -329,6 +347,10 @@ bool VideoPlayer::init(const std::string& hwdec, GlInterop& interop, const MpvGl
   char* mvc = mpv_get_property_string(mpv_, "option-info/vd-lavc-mvc/name");
   bdmv::setPlayBothViews(mvc != nullptr);
   mpv_free(mvc);
+  // ... and joins frame-interleaved 3D video's frames in pairs.
+  char* pairs = mpv_get_property_string(mpv_, "option-info/vd-lavc-frame-pairs/name");
+  framePairsSupported_ = pairs != nullptr;
+  mpv_free(pairs);
   seeks_.init(mpv_, timing_);
   sleep_.init(mpv_);
   mpv_observe_property(mpv_, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -357,6 +379,7 @@ bool VideoPlayer::init(const std::string& hwdec, GlInterop& interop, const MpvGl
   mpv_observe_property(mpv_, 0, "ab-loop-a", MPV_FORMAT_DOUBLE);  // "no" comes as none
   mpv_observe_property(mpv_, 0, "ab-loop-b", MPV_FORMAT_DOUBLE);
   mpv_observe_property(mpv_, 0, "video-mvc", MPV_FORMAT_STRING);
+  mpv_observe_property(mpv_, 0, "video-frame-pairs", MPV_FORMAT_STRING);
   // Always: the strip warns of software decoding. It changes only as a
   // decoder starts.
   mpv_observe_property(mpv_, 1, "hwdec-current", MPV_FORMAT_STRING);
@@ -442,6 +465,10 @@ void VideoPlayer::load(const std::string& path, double start) {
   baseViewRight_ = !discOptions.empty();
   std::string startOption = "start=" + std::to_string(start) + ",vid=auto,ab-loop-a=no,ab-loop-b=no,pause=" +
       (wasAsleep && sleep_.paused() ? "yes" : "no") + discOptions;
+  // Frame pairs as asked for this file: no decoder starts over for them.
+  framePairsSent_ = framePairsNext_ = framePairsAsked_;
+  if (framePairsSupported_)
+    startOption += std::string(",vd-lavc-frame-pairs=") + framePairsValue(framePairsAsked_);
   // A link is titled by its file name, not by its address and query.
   // %n% quotes n bytes as they are.
   if (const std::string title = linkTitle(path); !title.empty())
@@ -466,6 +493,9 @@ void VideoPlayer::startOpening(Opening stage) {
   gpuRetry_ = GpuRetry::None;
   playback_.title.clear();  // "Loading …" until this file's title, not the last one's
   playback_.views = TwoViews::No;  // until mpv says (setViews())
+  playback_.framePairs = FramePairs::No;  // ... and setFramePairsState()
+  playback_.framesTagged = false;
+  framesJoinedSeen_ = false;
   playback_.readAhead = false;     // not the last file's (SeekPreview opens on it)
   if (lastFileOnly()) forgetLastFile();
 }
@@ -718,6 +748,62 @@ void VideoPlayer::setViews(const char* mode) {
   if (was == TwoViews::Both && views == TwoViews::BaseOnly && current_ && !loading() &&
       sleep_.awake() && !seeking())
     seekTo(playback_.position, true);
+}
+
+// How mpv decodes a frame-interleaved video (video-frame-pairs; null:
+// no decoder). "no" also while the first packet is still to be looked at:
+// a tag found there joins the frames before the first is decoded.
+void VideoPlayer::setFramePairsState(const char* state) {
+  const FramePairs pairs = !state                              ? FramePairs::No
+                           : std::strcmp(state, "stereo") == 0 ? FramePairs::Joined
+                           : std::strcmp(state, "tagged") == 0 ? FramePairs::Tagged
+                           : std::strcmp(state, "frames") == 0 ? FramePairs::Apart
+                                                               : FramePairs::No;
+  if (pairs == FramePairs::Joined) framesJoinedSeen_ = true;
+  // Tagged so, it stays so while its decoder starts over (and says "no"
+  // until it has looked at the first packet).
+  if (pairs == FramePairs::Tagged ||
+      (pairs == FramePairs::Joined && framePairsSent_ == FramePairsOption::Auto))
+    playback_.framesTagged = true;
+  playback_.framePairs = pairs;
+}
+
+void VideoPlayer::setFramePairs(FramePairsOption option) {
+  framePairsAsked_ = option;
+  if (!framePairsSupported_) return;
+  // What mpv does already, it is not told: a tagged video's pairs are
+  // joined (also while its decoder starts over), an untagged one's frames
+  // shown as they are.
+  using O = FramePairsOption;
+  const bool joined = playback_.framePairs == FramePairs::Joined;
+  if (framePairsSent_ == O::Auto &&
+      (option == O::Join ? joined || playback_.framesTagged : option == O::Apart && !joined))
+    option = O::Auto;
+  const double now = nowSeconds();
+  if (option != framePairsNext_) {
+    framePairsNext_ = option;
+    framePairsSince_ = now;
+  }
+  // Not while the file opens (that is load()'s), nor while the decoder sleeps.
+  if (option == framePairsSent_ || now - framePairsSince_ < 0.5 || path_.empty() || loading() ||
+      !current_ || !sleep_.awake())
+    return;
+  framePairsSent_ = option;
+  const char* value = framePairsValue(option);
+  std::printf("Frame-interleaved 3D: frames %s\n",
+              option == O::Join ? "joined in pairs" : option == O::Apart ? "as they are" : "as tagged");
+  mpv_set_property_async(mpv_, 0, "file-local-options/vd-lavc-frame-pairs", MPV_FORMAT_STRING,
+                         &value);
+}
+
+bool VideoPlayer::framesJoined() const {
+  if (!framesJoinedSeen_ || width_ <= 0 || height_ <= 0) return false;
+  // By the frame shown: a joined one is twice as wide as the video's own.
+  // While the decoder starts over, the last frames of before still show.
+  for (const Track& t : playback_.tracks)
+    if (t.type == "video" && t.selected && t.aspect > 0)
+      return double(width_) / height_ > 1.5 * t.aspect;
+  return playback_.framePairs == FramePairs::Joined;
 }
 
 // mpv's chapters, else a disc playlist's. Also once a file has loaded: mpv
@@ -1093,6 +1179,11 @@ void VideoPlayer::onGetPropertyReply(const mpv_event* ev) {
     setViews(ev->error >= 0 && prop->format == MPV_FORMAT_STRING
                  ? *static_cast<char**>(prop->data) : nullptr);
   }
+  if (ev->reply_userdata == kFramePairsReply + loadRequest_ && !path_.empty()) {
+    const auto* prop = static_cast<mpv_event_property*>(ev->data);
+    setFramePairsState(ev->error >= 0 && prop->format == MPV_FORMAT_STRING
+                           ? *static_cast<char**>(prop->data) : nullptr);
+  }
   if (ev->reply_userdata == kSizeReply + sizeRequest_ && !path_.empty() &&
       gpuRetry_ != GpuRetry::OutOfMemory) {
     const auto* prop = static_cast<mpv_event_property*>(ev->data);
@@ -1202,6 +1293,7 @@ void VideoPlayer::onPropertyValue(const std::string& name, const mpv_event_prope
     }
     else if (name == "audio-codec-name") playback_.audioCodec = s;
     else if (name == "video-mvc") setViews(s);
+    else if (name == "video-frame-pairs") setFramePairsState(s);
   } else if (prop->format == MPV_FORMAT_NODE) {
     if (name == "track-list") {
       playback_.tracks = parseTracks(*static_cast<mpv_node*>(prop->data));
@@ -1252,6 +1344,7 @@ void VideoPlayer::onPropertyGone(const std::string& name) {
   else if (name == "ab-loop-b") playback_.loopEnd.reset();
   // Not while the video sleeps: the file's views stay what they are.
   else if (name == "video-mvc" && sleep_.awake()) setViews(nullptr);
+  else if (name == "video-frame-pairs" && sleep_.awake()) setFramePairsState(nullptr);
   else if (name == "chapter-list") {
     mpvChapters_.clear();
     updateChapters();
@@ -1314,6 +1407,8 @@ void VideoPlayer::onPlaybackRestart() {
     file->restarted = true;
     // Before its size: the format is chosen from both (sized()).
     mpv_get_property_async(mpv_, kViewsReply + loadRequest_, "video-mvc", MPV_FORMAT_STRING);
+    mpv_get_property_async(mpv_, kFramePairsReply + loadRequest_, "video-frame-pairs",
+                           MPV_FORMAT_STRING);
     mpv_get_property_async(mpv_, kSizeReply + ++sizeRequest_, "video-out-params", MPV_FORMAT_NODE);
     framePending_ = true;  // redraw if the first frame arrived before its size reply
   }
@@ -1586,8 +1681,10 @@ void VideoPlayer::dropDirect() {
 bool VideoPlayer::wantExport() const {
   // mpv's conversion to the target transfer is skipped for frames handed out:
   // only TV gamma's of BT.1886 is done by the eye shaders instead.
+  // A frame-interleaved video's pairs are two pictures: mpv draws them side
+  // by side (it hands out none).
   if (!direct_ || !direct_->available() || mipmaps_ || exportRefused_ || sourceTrc_.empty() ||
-      (targetTrc_ != sourceTrc_ && !(tvGamma_ && sourceTrc_ == kBt1886)))
+      (targetTrc_ != sourceTrc_ && !(tvGamma_ && sourceTrc_ == kBt1886)) || framesJoined())
     return false;
   if (subtitlesInFrame_ && !takesSubtitles())
     for (const Track& t : playback_.tracks)

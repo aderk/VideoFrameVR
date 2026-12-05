@@ -158,10 +158,17 @@ bool PlaybackSession::open(const std::string& requested, double startAt) {
   passthrough.videoChanged(isLink(path) || isPartialDownload(path));
   videoChanged();
   running.applyVideoSettings();
-  knownWidth = knownHeight = 0;  // re-detect the format once the size is known
+  // Frames found taking turns before (the frames check): joined from the
+  // first frame on, not once its size is known.
+  if (!running.formatChosenByUser && running.video.framesCheckVersion > 0 &&
+      running.video.framesAlternate)
+    running.format = guessVideoFormat(path, 0, 0, TwoViews::No, FramePairs::Tagged);
+  knownWidth = knownHeight = knownEyeWidth = 0;  // re-detect the format once the size is known
   knownViews = TwoViews::No;
+  knownPairs = FramePairs::No;
   guessed = {};
   eyesLook = EyesLook::None;
+  framesLook = EyesLook::None;
   formatDetected = false;
   stickSeek.cancel(StickSeek::Resume::No);
   if (isPhotoFile(path)) {
@@ -183,6 +190,7 @@ bool PlaybackSession::open(const std::string& requested, double startAt) {
     }
     player.setPaused(false);
     applyAfterVideo();
+    player.setFramePairs(framePairsWanted());  // opened with it
     player.load(path, std::max(0.0, start));
     if (startAt >= 0) std::printf("Starting at %s\n", clockTime(start).c_str());
     else if (start > 0) std::printf("Resuming at %s\n", clockTime(start).c_str());
@@ -208,6 +216,7 @@ void PlaybackSession::close() {
   running.streamOshash.clear();
   guessed = {};
   eyesLook = EyesLook::None;
+  framesLook = EyesLook::None;
   scripts.open({});
   running.video.passthrough = false;
   running.video.opacity = 100;  // the empty scene isn't blended; the video keeps its saved value
@@ -463,8 +472,8 @@ void PlaybackSession::recordArrived() {
     }
     running.video = kept;
     running.applyVideoSettings();
-    // It may hold the format check's answer.
-    if (knownWidth > 0) applyGuess();
+    // It may hold the format checks' answers.
+    if (knownWidth > 0) guess();
   }
 }
 
@@ -545,19 +554,26 @@ void PlaybackSession::poll(bool locked) {
 
 void PlaybackSession::pollFormatCheck() {
   // Collected first: a check started below would drop it.
-  if (VideoCheck::Result checked; eyesCheck.result(checked)) {
+  if (VideoCheck::Result checked; formatCheck.result(checked)) {
     const bool current = checked.path == running.currentFile;
+    const bool frames = checked.kind == VideoCheck::Kind::FramesAlternate;
     if (checked.answered) {
       VideoSettings result;
-      result.formatCheckVersion = VideoSettings::kFormatCheckVersion;
-      result.eyesAlike = checked.found;
-      library.setSettings(checked.path, result, VideoSettings::kFormatCheck);
+      if (frames) {
+        result.framesCheckVersion = VideoSettings::kFramesCheckVersion;
+        result.framesAlternate = checked.found;
+      } else {
+        result.formatCheckVersion = VideoSettings::kFormatCheckVersion;
+        result.eyesAlike = checked.found;
+      }
+      const unsigned part = frames ? VideoSettings::kFramesCheck : VideoSettings::kFormatCheck;
+      library.setSettings(checked.path, result, part);
       if (current) {
-        running.video.take(result, VideoSettings::kFormatCheck);
-        applyGuess();
+        running.video.take(result, part);
+        guess();
       }
     }
-    if (current) eyesLook = EyesLook::Over;
+    if (current) (frames ? framesLook : eyesLook) = EyesLook::Over;
   }
   const double now = glfwGetTime();
   if (eyesLook == EyesLook::None && formatToCheck()) {
@@ -567,23 +583,60 @@ void PlaybackSession::pollFormatCheck() {
   if (eyesLook == EyesLook::Waiting && now >= eyesLookAt) {
     eyesLook = formatToCheck() ? EyesLook::Running : EyesLook::Over;
     if (eyesLook == EyesLook::Running)
-      eyesCheck.start(running.currentFile, guessed.format, VideoCheck::Kind::EyesAlike);
+      formatCheck.start(running.currentFile, guessed.format, VideoCheck::Kind::EyesAlike);
+  }
+  // Then, for a video of one view so far, whether its frames take turns.
+  if (framesLook == EyesLook::None && framesToCheck()) {
+    framesLook = EyesLook::Waiting;
+    framesLookAt = eyesLook == EyesLook::Over ? now : now + 2.0;  // right after the other
+  }
+  if (framesLook == EyesLook::Waiting && now >= framesLookAt) {
+    framesLook = framesToCheck() ? EyesLook::Running : EyesLook::Over;
+    if (framesLook == EyesLook::Running)
+      formatCheck.start(running.currentFile, running.format, VideoCheck::Kind::FramesAlternate);
   }
 }
 
 void PlaybackSession::detectFormat() {
   // Re-guess the format once the real frame size is known.
-  // And once mpv says how it decodes a 3D Blu-ray video's two views. Not
-  // from the last file's while the next one opens.
+  // And once mpv says how it decodes a 3D Blu-ray video's two views, or
+  // finds a video tagged frame-interleaved. Not from the last file's while
+  // the next one opens.
   const TwoViews views = player.playback().views;
-  if (player.sized() &&
-      (player.width() != knownWidth || player.height() != knownHeight || views != knownViews)) {
+  FramePairs pairs = player.playback().framePairs;
+  if (pairs == FramePairs::No && player.playback().framesTagged) pairs = FramePairs::Tagged;
+  if (player.sized() && (player.width() != knownWidth || player.height() != knownHeight ||
+                         views != knownViews || pairs != knownPairs)) {
     knownWidth = player.width();
     knownHeight = player.height();
     knownViews = views;
-    guessed = guessFormat(running.currentFile, knownWidth, knownHeight, views);
-    applyGuess();
+    knownPairs = pairs;
+    // A frame-interleaved video's frames joined: its own frame is one eye's.
+    knownEyeWidth = player.framesJoined() ? knownWidth / 2 : knownWidth;
+    guess();
   }
+  // mpv joins a frame-interleaved video's frames in pairs as its format says.
+  if (!running.currentFile.empty() && !isPhotoFile(running.currentFile))
+    player.setFramePairs(framePairsWanted());
+}
+
+FramePairsOption PlaybackSession::framePairsWanted() const {
+  using O = FramePairsOption;
+  if (running.format.stereo == StereoLayout::FrameInterleaved) return O::Join;
+  // Another layout chosen (by hand, or remembered so): not a tag's.
+  return running.formatChosenByUser ? O::Apart : O::Auto;
+}
+
+void PlaybackSession::guess() {
+  // Frames found taking turns (the check) make it frame-interleaved as a
+  // tag does. As they do where mpv's pairs gave up (shown as they are):
+  // it stays what it was found.
+  FramePairs pairs = knownPairs;
+  if ((pairs == FramePairs::No || pairs == FramePairs::Apart) &&
+      running.video.framesCheckVersion > 0 && running.video.framesAlternate)
+    pairs = FramePairs::Tagged;
+  guessed = guessFormat(running.currentFile, knownEyeWidth, knownHeight, knownViews, pairs);
+  applyGuess();
 }
 
 void PlaybackSession::applyGuess() {
@@ -606,6 +659,17 @@ std::optional<StereoLayout> PlaybackSession::formatToCheck() const {
 
 bool PlaybackSession::formatPending() const {
   return eyesLook != EyesLook::Over && formatToCheck();
+}
+
+bool PlaybackSession::framesToCheck() const {
+  // Untagged, of one view (after the format check, if any) and fast enough
+  // for each moment to be two frames (twice 23.976 fps).
+  const PlaybackState& p = player.playback();
+  return settled() && !running.formatChosenByUser && !formatPending() &&
+         running.video.framesCheckVersion < VideoSettings::kFramesCheckVersion &&
+         running.format.stereo == StereoLayout::Mono && knownViews == TwoViews::No &&
+         knownPairs == FramePairs::No && p.fps >= 47 && !isPhotoFile(running.currentFile) &&
+         !isPartialDownload(running.currentFile);
 }
 
 void PlaybackSession::photoShown(int photoWidth, int photoHeight) {

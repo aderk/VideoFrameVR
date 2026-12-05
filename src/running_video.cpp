@@ -24,6 +24,8 @@ void printFormat(const VideoFormat& f, const char* reason) {
               f.packing != Packing::Auto ? packingName(f.packing) : "");
 }
 
+VideoFormat RunningVideo::picture() const { return framePicture(format, player.framesJoined()); }
+
 void RunningVideo::zoomBy(double percent) {
   video.zoom = std::clamp(video.zoom + static_cast<float>(percent / 100),
                           VideoSettings::kMinZoomPercent / 100.0f,
@@ -236,7 +238,7 @@ bool RunningVideo::handle(const MenuCommand& c, Passthrough& passthrough) {
       // something, Match the room's strengths only while it is on.
       passthrough.resetMatch();
       unsigned parts = VideoSettings::kOpacity;
-      const bool own = packedMask(currentFile, video) && maskFormat(format);
+      const bool own = packedMask(currentFile, video) && maskFormat(picture());
       if (video.passthrough && video.greenScreen.on && !own && video.keyRemoves()) {
         video.keySliders() = GreenScreen().sliders(video.colourKeyed());
         parts |= VideoSettings::kGreenScreen;
@@ -270,7 +272,7 @@ void RunningVideo::fill(MenuView& view) const {
   view.fillChecked = video.fillCheckVersion > 0;
   view.greenScreenFound = video.greenCheckVersion > 0 && video.greenScreenFound;
   view.packedAlpha = packedMask(currentFile, video);
-  view.maskFormat = maskFormat(format);
+  view.maskFormat = maskFormat(picture());
   view.maskLayers = video.maskLayersFound;
   view.secondLayerHidden = video.secondLayerHidden;
   view.opacity = video.opacity;

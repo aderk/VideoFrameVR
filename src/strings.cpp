@@ -48,6 +48,7 @@ constexpr Strings englishStrings() {
   s.stereo[0] = "Mono";
   s.stereo[1] = "3D side-by-side";
   s.stereo[2] = "3D top-bottom";
+  s.stereo[3] = "3D frame-interleaved";
   s.curved = "Curved";
   s.passthrough = "Passthrough for this video";
   s.passthroughHint = "Show the room through this video. Saved for this video.";
@@ -90,6 +91,7 @@ constexpr Strings englishStrings() {
   s.stereoShort[0] = "Mono";
   s.stereoShort[1] = "3D ⇆";
   s.stereoShort[2] = "3D ⇅";
+  s.stereoShort[3] = "3D ⇉";
   s.tipDelete = "Delete video";
   s.tipPrevious = "Previous video";
   s.tipNext = "Next video";

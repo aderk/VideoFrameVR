@@ -60,7 +60,7 @@ void Subtitles::addTo(FrameScene& scene, const Frame& frame) {
   // the picture (FrameScene::onPicture).
   pictures_.update(player_.subtitlePicture());
   if (!pictures_.empty() && !frame.loading && frame.picture) {
-    const float eyeAspect = eyeDisplayAspect(running.format, frame.frameAspect);
+    const float eyeAspect = eyeDisplayAspect(running.picture(), frame.frameAspect);
     // As opaque as the video: its opacity (percent) applies only where the room shows.
     const float opacity = scene.clear == ClearMode::Transparent ? scene.video->opacity / 100.0f : 1.0f;
     if (running.format.projection == Projection::Flat)
@@ -81,7 +81,7 @@ Mat4 Subtitles::textPlace(const RunningVideo& running, float frameAspect, Vec3 h
   // first placement (on the flat screen: below the picture).
   const float raise = (settings_.subtitleRaise - 30) / 100.0f;
   if (running.format.projection == Projection::Flat) {
-    const ScreenSurface screen(s, eyeDisplayAspect(running.format, frameAspect));
+    const ScreenSurface screen(s, eyeDisplayAspect(running.picture(), frameAspect));
     const float screenH = screen.height();
     const float w = screen.width() * 0.8f * scale, h = w / SubtitleOverlay::kAspect;
     const Vec3 local = {0.0f, -screenH / 2 + h / 2 + screenH * (0.04f + raise),

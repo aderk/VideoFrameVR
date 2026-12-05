@@ -47,6 +47,22 @@ constexpr int kEyeWidth = 32, kEyeHeight = 16;  // each eye, in samples
 constexpr double kEyeDetail = 0.04;  // an eye's least deviation (values 0..1): else no picture
 constexpr double kEyesAlike = 0.40;  // the least correlation, of the eyes and of their changes
 constexpr int kEyeMoves = 3;         // the second eye is tried this many columns either way
+// The frame-interleaved check: four frames in a row from a keyframe at each
+// point, their luma this many samples across.
+constexpr double kFramesSamplesAt[] = {0.2, 0.35, 0.5, 0.65, 0.8};
+constexpr int kFramesWidth = 256;
+constexpr int kFramesInRow = 4;
+// The least mean difference (of 255) of frames one apart, the picture's own
+// brightness taken out: else too still (or a card) to tell anything.
+constexpr double kFramesMoving = 1.0;
+// Frames two apart (one eye's, a moment on) differ less than this part of
+// how much frames one apart (the two eyes' of a moment) do.
+constexpr double kFramesAlike = 0.5;
+// ... and the two eyes' differ by where things are across: moved sideways
+// block by block (up to kFramesShift samples), at most this part of their
+// difference is left (a light flashing every other frame leaves nearly all).
+constexpr double kFramesSideways = 0.7;
+constexpr int kFramesBlock = 16, kFramesShift = 8;
 
 // One sample, 8 bits: YUV 4:4:4 planes (the decoder's range), or luma alone
 // (full range) in plane 0.
@@ -450,6 +466,71 @@ class Keyframes {
   Keyframes& operator=(const Keyframes&) = delete;
 
   bool open() const { return codec_ != nullptr; }
+  // `count` frames in a row from the keyframe at or after this part of the
+  // video, their luma shrunk to `width` across, into `out`: every frame
+  // decoded for them, none missing by their timestamps. False if they
+  // can't be had.
+  bool inRow(double fraction, int count, int width, std::vector<Sample>& out) {
+    out.clear();
+    const AVStream* stream = format_->streams[stream_];
+    AVRational rate = stream->avg_frame_rate;
+    if (rate.num <= 0 || rate.den <= 0) rate = stream->r_frame_rate;
+    if (rate.num <= 0 || rate.den <= 0) return false;
+    const double period = 1 / av_q2d(rate), base = av_q2d(stream->time_base);
+    auto time = static_cast<int64_t>(duration_ * fraction * AV_TIME_BASE);
+    if (format_->start_time != AV_NOPTS_VALUE) time += format_->start_time;
+    if (avformat_seek_file(format_, -1, time, time, INT64_MAX, 0) < 0) return false;
+    avcodec_flush_buffers(codec_);
+    if (!frame_ && !(frame_ = av_frame_alloc())) return false;
+    // Every frame, filtered as it should be: all of them are compared.
+    codec_->skip_frame = AVDISCARD_DEFAULT;
+    codec_->skip_loop_filter = AVDISCARD_DEFAULT;
+    AVPacket* packet = av_packet_alloc();
+    bool keyed = false, inOrder = true;
+    int64_t start = AV_NOPTS_VALUE;
+    double last = 0;
+    for (int reads = 0; packet && reads < 2000 && inOrder && static_cast<int>(out.size()) < count &&
+                        !Interrupt::check(&interrupt_);
+         ++reads) {
+      const bool ended = av_read_frame(format_, packet) < 0;
+      if (!ended && packet->stream_index != stream_) {
+        av_packet_unref(packet);
+        continue;
+      }
+      // From the keyframe the seek landed on.
+      if (!keyed && (ended || !(packet->flags & AV_PKT_FLAG_KEY))) {
+        av_packet_unref(packet);
+        if (ended) break;
+        continue;
+      }
+      if (!keyed) start = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+      keyed = true;
+      avcodec_send_packet(codec_, ended ? nullptr : packet);
+      av_packet_unref(packet);
+      while (static_cast<int>(out.size()) < count && avcodec_receive_frame(codec_, frame_) == 0) {
+        // Not a frame shown before the keyframe (an open GOP's).
+        const int64_t pts = frame_->best_effort_timestamp;
+        if (pts == AV_NOPTS_VALUE || (start != AV_NOPTS_VALUE && pts < start)) continue;
+        const double at = pts * base;
+        if (!out.empty() && std::abs(at - last - period) > period / 4) {
+          inOrder = false;
+          break;
+        }
+        last = at;
+        Sample sample;
+        if (frame_->width <= 0 || frame_->height <= 0 || !shrink(frame_, width, true, sample)) {
+          inOrder = false;
+          break;
+        }
+        out.push_back(std::move(sample));
+      }
+      if (ended) break;
+    }
+    av_packet_free(&packet);
+    codec_->skip_frame = AVDISCARD_NONKEY;
+    codec_->skip_loop_filter = AVDISCARD_ALL;
+    return inOrder && static_cast<int>(out.size()) == count;
+  }
   // The keyframe at or before this part of the video (or at or after it),
   // as decoded, until the next one; nullptr if there is none.
   const AVFrame* at(double fraction, bool after = false) {
@@ -597,6 +678,88 @@ bool hasTwoViews(Keyframes& video, StereoLayout stereo, Interrupt& interrupt, in
   return alike >= 3;
 }
 
+// A sample's luma, its mean brightness taken out (a fade doesn't count).
+std::vector<float> lumaAboutMean(const Sample& s) {
+  const std::vector<uint8_t>& luma = s.plane[0];
+  double mean = 0;
+  for (const uint8_t v : luma) mean += v;
+  mean /= std::max<size_t>(1, luma.size());
+  std::vector<float> out(luma.size());
+  for (size_t i = 0; i < luma.size(); ++i) out[i] = static_cast<float>(luma[i] - mean);
+  return out;
+}
+
+// How much two samples' luma differ: the mean difference (of 255).
+double difference(const std::vector<float>& a, const std::vector<float>& b) {
+  if (a.empty() || a.size() != b.size()) return 0;
+  double sum = 0;
+  for (size_t i = 0; i < a.size(); ++i) sum += std::abs(a[i] - b[i]);
+  return sum / a.size();
+}
+
+// How much of two samples' difference is left with the second's blocks
+// each moved sideways to where they match the first best (two views of a
+// moment differ by their objects' disparity): 0 none, 1 all.
+double leftAfterSideways(const std::vector<float>& a, const std::vector<float>& b, int width) {
+  const int height = static_cast<int>(a.size()) / std::max(1, width);
+  constexpr int n = kFramesBlock, reach = kFramesShift;
+  double unmoved = 0, moved = 0;
+  for (int by = 0; by + n <= height; by += n)
+    for (int bx = reach; bx + n + reach <= width; bx += n) {
+      double still = 0, best = 0;
+      for (int shift = -reach; shift <= reach; ++shift) {
+        double sum = 0;
+        for (int y = by; y < by + n; ++y) {
+          const float* rowA = a.data() + static_cast<size_t>(y) * width;
+          const float* rowB = b.data() + static_cast<size_t>(y) * width + shift;
+          for (int x = bx; x < bx + n; ++x) sum += std::abs(rowA[x] - rowB[x]);
+        }
+        if (shift == 0) still = sum;
+        if (shift == -reach || sum < best) best = sum;
+      }
+      unmoved += still;
+      moved += best;
+    }
+  return unmoved > 0 ? moved / unmoved : 1;
+}
+
+// The frame-interleaved check: whether a video's frames take turns, one
+// eye's and the other's. In each sample of four frames in a row, both
+// frames two apart (one eye's, a moment on) must be much more alike than
+// the frames one apart around them (the two eyes', the same moment): a
+// video of one view changes about as much, or more, over two frames as
+// over one. And the two eyes' must differ by offsets across: one of the
+// first two frames one apart (which of them are a moment's, the keyframe
+// doesn't tell) matches the other once moved sideways. Three samples so
+// make it frame-interleaved; two that move but aren't so make it not, as
+// do three or more decoded without three so. Samples too still to tell
+// count for neither. `looked`: the samples decoded; `decided`: it has an
+// answer.
+bool hasAlternatingFrames(Keyframes& video, Interrupt& interrupt, int& looked, bool& decided) {
+  int alternate = 0, not_ = 0;
+  for (const double at : kFramesSamplesAt) {
+    std::vector<Sample> f;
+    const bool decoded = video.inRow(at, kFramesInRow, kFramesWidth, f);
+    if (Interrupt::check(&interrupt)) break;
+    if (!decoded) continue;
+    ++looked;
+    std::vector<float> l[kFramesInRow];
+    for (int i = 0; i < kFramesInRow; ++i) l[i] = lumaAboutMean(f[i]);
+    const double d01 = difference(l[0], l[1]), d12 = difference(l[1], l[2]),
+                 d23 = difference(l[2], l[3]);
+    if (std::min({d01, d12, d23}) < kFramesMoving) continue;
+    const int width = f[0].width;
+    const bool turns = difference(l[0], l[2]) < kFramesAlike * std::min(d01, d12) &&
+                       difference(l[1], l[3]) < kFramesAlike * std::min(d12, d23) &&
+                       std::min(leftAfterSideways(l[0], l[1], width),
+                                leftAfterSideways(l[1], l[2], width)) < kFramesSideways;
+    ++(turns ? alternate : not_);
+    if (alternate >= 3 || not_ >= 2) break;
+  }
+  decided = !Interrupt::check(&interrupt) && (alternate >= 3 || not_ >= 2 || looked >= 3);
+  return alternate >= 3;
+}
+
 }  // namespace
 
 VideoCheck::~VideoCheck() {
@@ -645,22 +808,29 @@ void VideoCheck::work() {
     // 60 s, else no result: again next time.
     Interrupt interrupt{std::chrono::seconds(60), generation_, job.generation};
     const auto began = Clock::now();
-    const bool green = job.kind == Kind::GreenScreen, eyes = job.kind == Kind::EyesAlike;
-    const char* what = green ? "Green screen check" : eyes ? "Format check" : "Mask layer check";
+    const bool green = job.kind == Kind::GreenScreen, eyes = job.kind == Kind::EyesAlike,
+               frames = job.kind == Kind::FramesAlternate;
+    const char* what = green ? "Green screen check" : eyes ? "Format check"
+                       : frames                     ? "Frame-interleaved check"
+                                                    : "Mask layer check";
+    // Its keyframes are single frames: a frame-interleaved video's one eye's.
+    const VideoFormat format = framePicture(job.format, false);
     int looked = 0;
     bool found = false, filled = false, decided = true;
     KeyColour fill;
     {
       Keyframes video(job.path, interrupt);
       if (video.open())
-        found = green  ? hasGreenScreen(video, job.format, interrupt, looked, filled, fill)
-                : eyes ? hasTwoViews(video, job.format.stereo, interrupt, looked, decided)
-                       : hasMaskLayers(video, interrupt, looked);
+        found = green    ? hasGreenScreen(video, format, interrupt, looked, filled, fill)
+                : eyes   ? hasTwoViews(video, format.stereo, interrupt, looked, decided)
+                : frames ? hasAlternatingFrames(video, interrupt, looked, decided)
+                         : hasMaskLayers(video, interrupt, looked);
     }
     // Replaced, cancelled, too slow or unreadable: no answer, so it runs
     // again next time. (A layer found in one keyframe is an answer; the
-    // format check's answer needs three keyframes alike or three not.)
-    const int least = green ? 2 : found && !eyes ? 1 : 3;
+    // format check's answer needs three keyframes alike or three not; the
+    // frame-interleaved check says when it has one.)
+    const int least = green ? 2 : frames || (found && !eyes) ? 1 : 3;
     const bool unread = looked < least || !decided;
     if (Interrupt::check(&interrupt) || unread) {
       if (unread && !Interrupt::check(&interrupt))
@@ -677,7 +847,10 @@ void VideoCheck::work() {
                     fill.g, fill.b);
     else if (green)
       std::snprintf(fillText, sizeof fillText, ", flat background: none");
-    const char* answer = eyes ? (found ? "two views" : "flat") : found ? "found" : "none";
+    const char* answer = eyes     ? (found ? "two views" : "flat")
+                         : frames ? (found ? "frames take turns" : "one view")
+                         : found  ? "found"
+                                  : "none";
     std::printf("%s: %s%s (%d keyframes, %.1f s)\n", what, answer, fillText, looked,
                 std::chrono::duration<double>(Clock::now() - began).count());
     std::lock_guard<std::mutex> lock(mutex_);

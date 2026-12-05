@@ -1,10 +1,10 @@
 # Private mpv Frame integration. Apply to the pinned 0.42.0 source after
-# packaging/mpv/mpv-mvc.patch.
+# packaging/mpv/mpv-mvc.patch and mpv-frame-pairs.patch.
 --- a/video/decode/vd_lavc.c
 +++ b/video/decode/vd_lavc.c
-@@ -55,6 +55,31 @@
- #include "video/out/vo.h"
+@@ -56,6 +56,31 @@
  #include "vd_mvc.h"
+ #include "vd_pairs.h"
  
 +// Frame converter (video/out/hwdec/dmabuf_ubwc.c): lets go of a closed
 +// V4L2 session's buffers.
@@ -389,7 +389,7 @@
                  return AVERROR_UNKNOWN;
              }
              mpi = sw;
-@@ -1489,6 +1691,21 @@ static int decode_frame(struct mp_filter
+@@ -1555,6 +1757,22 @@ static int decode_frame(struct mp_filter
              return ret;
      }
  
@@ -398,7 +398,8 @@
 +    // allocating and first-touching a fresh 8K buffer every frame is too slow.
 +    // DRM PRIME frames have independently exported DMA-BUFs: the Frame's
 +    // FFmpeg decoder closes without waiting for those GPU references.
-+    // MVC's joined frame is already a copy.
++    // MVC's joined frame is already a copy; frame-sequential 3D's frames are
++    // copied before they are paired.
 +    if (wrapper && strcmp(wrapper, "v4l2m2m") == 0 && !ctx->mvc &&
 +        mpi->imgfmt != IMGFMT_DRMPRIME) {
 +        struct mp_image *owned = mp_image_pool_new_copy(ctx->hwdec_swpool, mpi);
@@ -408,9 +409,9 @@
 +            return AVERROR(ENOMEM);
 +    }
 +
-     MP_TARRAY_APPEND(ctx, ctx->delay_queue, ctx->num_delay_queue, mpi);
-     return ret;
- }
+     // Frame-sequential 3D: NULL until the pair's other frame is here.
+     if (ctx->pairs) {
+         mpi = vd_pairs_frame(ctx->pairs, mpi);
 @@ -1553,7 +1770,7 @@ static int receive_frame(struct mp_filte
          if (!res) {
              MP_ERR(vd, "Could not copy back hardware decoded frame.\n");

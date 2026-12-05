@@ -23,6 +23,7 @@ Strings simplifiedChineseStrings(const Strings& english) {
   s.stereo[0] = "单目";
   s.stereo[1] = "左右 3D";
   s.stereo[2] = "上下 3D";
+  s.stereo[3] = "帧序列 3D";
   s.curved = "曲面";
   s.passthrough = "此视频启用透视";
   s.passthroughHint = "透过视频查看周围环境。仅对此视频保存。";
@@ -65,6 +66,7 @@ Strings simplifiedChineseStrings(const Strings& english) {
   s.stereoShort[0] = "单目";
   s.stereoShort[1] = "3D ⇆";
   s.stereoShort[2] = "3D ⇅";
+  s.stereoShort[3] = "3D ⇉";
   s.tipDelete = "删除视频";
   s.tipPrevious = "上一个视频";
   s.tipNext = "下一个视频";

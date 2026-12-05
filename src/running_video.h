@@ -28,8 +28,12 @@ class RunningVideo {
   std::string currentFile;
   std::string streamOshash;  // a Stash stream playing: its file's oshash as opened
   ScreenPlacement screen;
-  VideoFormat format;
+  VideoFormat format;  // the video's own, as the menu shows it and the library keeps it
   bool formatChosenByUser = false;  // stops auto-detection from overriding the user
+  // The format of the picture mpv hands the scene (framePicture()): what is
+  // drawn, focused, keyed and masked. A frame-interleaved video's frames
+  // joined in pairs are full side by side.
+  VideoFormat picture() const;
   VideoSettings video;  // what is remembered about the running video
   // Settings (VideoSettings::Part) of the running video changed in a run of
   // small steps (a slider, a held stick, a drag), stored at glfwGetTime()

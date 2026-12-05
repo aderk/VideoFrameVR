@@ -1,0 +1,67 @@
+# Frame: frame-sequential 3D (packaging/mpv/mpv-frame-pairs.patch) on the Iris
+# decoder: V4L2 capture pools for pairs, the left eye's frames alone where the
+# pool can't hold pairs, and pairs drawn by mpv rather than handed out.
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -943,6 +943,28 @@ static void init_avctx(struct mp_filter *vd)
+         if (ctx->v4l2_smallest_pool)
+             av_opt_set_int(avctx->priv_data, "capture_spare", 1, 0);
+     }
++    // Frame-sequential 3D (vd_pairs.h): the frames shown are pairs, and a
++    // frame 0 waits for its frame 1: two more than 2D video's. Q10C's
++    // conversion (a converter for each eye) can retain three more. H.264's
++    // fixed pool: two more. The smallest pool holds no pairs: the left eye's
++    // frames alone (none of which waits) take 2D video's.
++    if (wrapper && strcmp(wrapper, "v4l2m2m") == 0 && ctx->pairs) {
++        if (ctx->v4l2_smallest_pool)
++            vd_pairs_left_eye_only(ctx->pairs);
++        if (vd_pairs_both_eyes(ctx->pairs)) {
++            const AVCodecParameters *par = c->lav_codecpar;
++            int64_t spare = -1, buffers = 20;
++            av_opt_get_int(avctx->priv_data, "capture_spare", 0, &spare);
++            av_opt_get_int(avctx->priv_data, "num_capture_buffers", 0, &buffers);
++            if (spare >= 0) {
++                if (par && par->format == AV_PIX_FMT_YUV420P10)
++                    spare += 3;
++                av_opt_set_int(avctx->priv_data, "capture_spare", MPMIN(spare + 2, 32), 0);
++            } else {
++                av_opt_set_int(avctx->priv_data, "num_capture_buffers", buffers + 2, 0);
++            }
++        }
++    }
+     if (wrapper && strcmp(wrapper, "v4l2m2m") == 0 && (ctx->prefer_v4l2_ubwc || q08c))
+         av_opt_set_int(avctx->priv_data, "capture_ubwc", 1, 0);
+ 
+@@ -1462,9 +1484,17 @@ static void handle_err(struct mp_filter *vd, int err)
+                         par->codec_id == AV_CODEC_ID_AV1) &&
+                 av_opt_get_int(ctx->avctx->priv_data, "capture_start_refused", 0, &refused) >= 0 &&
+                 refused) {
+-                v4l2_note_refused(par);
+-                smaller = !ctx->v4l2_smallest_pool;
+-                MP_WARN(vd, "V4L2 refused the capture pool; using the driver's minimum and one more.\n");
++                if (ctx->pairs && vd_pairs_both_eyes(ctx->pairs)) {
++                    // Pairs' pool: the left eye's frames alone take 2D
++                    // video's, which later 2D video keeps.
++                    vd_pairs_left_eye_only(ctx->pairs);
++                    smaller = true;
++                    MP_WARN(vd, "V4L2 refused the capture pool for pairs of frames.\n");
++                } else {
++                    v4l2_note_refused(par);
++                    smaller = !ctx->v4l2_smallest_pool;
++                    MP_WARN(vd, "V4L2 refused the capture pool; using the driver's minimum and one more.\n");
++                }
+             }
+             ctx->retry_v4l2_allocation = ctx->hw_probing &&
+                                          (!ctx->retried_v4l2_allocation || smaller);
+--- a/video/out/gpu/libmpv_gpu.c
++++ b/video/out/gpu/libmpv_gpu.c
+@@ -299,7 +299,8 @@ static bool export_frame(struct render_backend *ctx, struct video_export *e,
+         return false;
+     e->exported = -1;
+     struct mp_image *img = frame->current;
+-    if (!img || img->imgfmt != IMGFMT_DRMPRIME)
++    // Frame-sequential 3D's pairs (mp_image.pair): two pictures, drawn by mpv.
++    if (!img || img->imgfmt != IMGFMT_DRMPRIME || img->params.pair)
+         return true;
+     const AVDRMFrameDescriptor *src = (const AVDRMFrameDescriptor *)img->planes[0];
+     struct mp_image_params par = img->params;

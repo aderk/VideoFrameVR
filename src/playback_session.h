@@ -141,6 +141,10 @@ class PlaybackSession {
   // ... and its check of this opening hasn't ended: the format may still
   // turn flat.
   bool formatPending() const;
+  // Whether the frames of the video, of one view so far, are to be checked
+  // for taking turns (frame-interleaved 3D without a tag): not tagged,
+  // 47 fps or more, not chosen by hand and not checked yet.
+  bool framesToCheck() const;
   // A photo's pixels are there (photoWidth x photoHeight).
   void photoShown(int photoWidth, int photoHeight);
   void fill(MenuView& view) const;
@@ -190,8 +194,13 @@ class PlaybackSession {
   // The playing video's record is known now: what it remembers applies,
   // but for the parts the user is changing (RunningVideo::unsavedParts).
   void recordArrived();
+  // The format guessed from what is known of the video (and the frames
+  // check's answer), then applied.
+  void guess();
   // The format guessed (or what the check made of it), unless one was chosen by hand.
   void applyGuess();
+  // How mpv is to show a frame-interleaved video's frames, by the format.
+  FramePairsOption framePairsWanted() const;
   // The format check of the open video, a moment after it settles; its
   // answer is kept for the video it looked at, whatever plays by then.
   void pollFormatCheck();
@@ -201,13 +210,18 @@ class PlaybackSession {
   bool wasAtEnd = false;
   int knownWidth = 0, knownHeight = 0;
   TwoViews knownViews = TwoViews::No;
-  FormatGuess guessed;  // from knownWidth x knownHeight
-  VideoCheck eyesCheck;
+  FramePairs knownPairs = FramePairs::No;
+  int knownEyeWidth = 0;  // ... one frame's of the video (half a joined pair's)
+  FormatGuess guessed;  // from knownEyeWidth x knownHeight
+  VideoCheck formatCheck;  // the two below, one after the other
   // The format check of the open video (VideoCheck::Kind::EyesAlike): waiting for its start
   // time, running on the worker, or over for this opening (answered or not).
   enum class EyesLook { None, Waiting, Running, Over };
   EyesLook eyesLook = EyesLook::None;
   double eyesLookAt = 0;  // glfwGetTime() it starts
+  // ... and the frame-interleaved check (VideoCheck::Kind::FramesAlternate).
+  EyesLook framesLook = EyesLook::None;
+  double framesLookAt = 0;
   bool formatDetected = false;  // for this file: logged once, then as it changes
   std::string startFile;  // start()'s, until it opens
   // The playing file's content record is still being found: its settings
