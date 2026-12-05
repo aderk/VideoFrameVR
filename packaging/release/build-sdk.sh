@@ -139,7 +139,7 @@ patch -d "$mpv_source" -p1 < /src/packaging/mpv/mpv-mvc.patch
 # Both: picture subtitles handed to the app (src/subtitle_export.h).
 cp /src/src/subtitle_export.h "$mpv_source/video/out/"
 patch -d "$mpv_source" -p1 < /src/packaging/mpv/mpv-subtitle-export.patch
-# Both: frame-sequential 3D, each pair of frames joined side by side. The
+# Both: frame-sequential 3D, each pair of frames shown side by side. The
 # Frame's patches apply on top of it.
 patch -d "$mpv_source" -p1 < /src/packaging/mpv/mpv-frame-pairs.patch
 if [[ $arch == aarch64 ]]; then
@@ -148,6 +148,7 @@ if [[ $arch == aarch64 ]]; then
   patch -d "$mpv_source" -p1 < /src/packaging/frame/mpv-v4l2-interrupt.patch
   patch -d "$mpv_source" -p1 < /src/packaging/frame/mpv-export-release.patch
   patch -d "$mpv_source" -p1 < /src/packaging/frame/mpv-v4l2-av1.patch
+  patch -d "$mpv_source" -p1 < /src/packaging/frame/mpv-v4l2-pairs.patch
   cp /src/packaging/frame/mpv/dmabuf_ubwc.{c,h} /src/src/video_export.h "$mpv_source/video/out/hwdec/"
   glslangValidator -V --target-env vulkan1.2 --vn dmabuf_ubwc_spv /src/packaging/frame/mpv/dmabuf_ubwc.comp \
     -o "$mpv_source/video/out/hwdec/dmabuf_ubwc.spv.h"

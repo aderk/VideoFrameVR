@@ -266,6 +266,7 @@ bool VideoPlayer::init(const std::string& hwdec, GlInterop& interop, const MpvGl
     // frame of video memory (8K 10-bit: about 290 MB). mpv keeps 6 for
     // interpolation, which this player doesn't use; 2 played five 6K-8K HEVC
     // files with seeks as 6 did. 3 keeps one in hand: 0.5-0.9 GB less at 8K.
+    // Frame-interleaved video pairs frames, so mpv takes 2 * 3 + 1 = 7 then.
     mpv_set_option_string(mpv_, "hwdec-extra-frames", "3");
   }
   mpv_set_option_string(mpv_, "keep-open", "yes");
@@ -1680,8 +1681,10 @@ void VideoPlayer::dropDirect() {
 bool VideoPlayer::wantExport() const {
   // mpv's conversion to the target transfer is skipped for frames handed out:
   // only TV gamma's of BT.1886 is done by the eye shaders instead.
+  // A frame-interleaved video's pairs are two pictures: mpv draws them side
+  // by side (it hands out none).
   if (!direct_ || !direct_->available() || mipmaps_ || exportRefused_ || sourceTrc_.empty() ||
-      (targetTrc_ != sourceTrc_ && !(tvGamma_ && sourceTrc_ == kBt1886)))
+      (targetTrc_ != sourceTrc_ && !(tvGamma_ && sourceTrc_ == kBt1886)) || framesJoined())
     return false;
   if (subtitlesInFrame_ && !takesSubtitles())
     for (const Track& t : playback_.tracks)
